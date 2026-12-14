@@ -30,7 +30,19 @@
             aria-label="Player size"
           />
         </label>
-        <button id="zoomGoalBtn" type="button" class="btn ghost" aria-pressed="false">
+        <div class="orbit" id="orbitGroup" role="group" aria-label="Defender orbits">
+          <span class="orbit-label" aria-hidden="true">Defenders orbit:</span>
+          <button type="button" class="btn ghost" data-orbit="disc" aria-pressed="true">
+            Disc
+          </button>
+          <button type="button" class="btn ghost" data-orbit="brick" aria-pressed="false">
+            Brick
+          </button>
+          <button type="button" class="btn ghost" data-orbit="reverseBrick" aria-pressed="false">
+            Reverse brick
+          </button>
+        </div>
+        <button id="zoomGoalBtn" type="button" class="btn ghost" data-mode="full">
           Zoom on goal
         </button>
         <button id="resetBtn" type="button" class="btn ghost">Reset</button>

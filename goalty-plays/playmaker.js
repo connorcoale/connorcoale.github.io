@@ -20,7 +20,7 @@
   'use strict';
 
   const G = (global.Goalty = global.Goalty || {});
-  const { clampToField, layoutForField } = G.field;
+  const { betweenPoint, clampToField, layoutForField } = G.field;
   const { LIMITS, createPlay } = G.format;
   const {
     MARKER,
@@ -52,6 +52,14 @@ const SCALE_STEP = 0.1;
 const SCALE_DEFAULT = SCALE_MIN + SCALE_STEP;
 const zoomGoalBtn = document.getElementById('zoomGoalBtn');
 const resetBtn = document.getElementById('resetBtn');
+const orbitGroup = document.getElementById('orbitGroup');
+const orbitButtons = Array.from(orbitGroup.querySelectorAll('[data-orbit]'));
+
+/**
+ * What a defended attacker is held *between*. `disc` keeps the defender in the passing
+ * lane; the two bricks model a mark that sits on the goal-side line instead.
+ */
+const ORBIT_TARGETS = ['disc', 'brick', 'reverseBrick'];
 
 /** Screen pixels per field unit, refreshed by renderField(); used for finger slop. */
 let pxPerYard = 1;
@@ -62,6 +70,9 @@ const HIT_SLOP_PX = 6;
 /** The field is always vertical: 90° clockwise, so +x (toward the goal) points down. */
 const ROTATE = true;
 
+/** What this machine calls the modifier that pairs an attacker with its defender. */
+const PAIR_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? 'Option' : 'Alt';
+
 const state = {
   play: createPlay('Untitled play'),
   selected: null,
@@ -69,10 +80,13 @@ const state = {
   scale: SCALE_DEFAULT,
   /** Zoom the pitch to half the viewport width, goal edge pinned to the bottom. View-only. */
   zoomGoal: false,
+  /** Which point a defender is orbited around, for the Option-drag gesture. Not serialized. */
+  orbit: ORBIT_TARGETS[0],
 };
 
 /** @type {{id: string, dx: number, dy: number, moved: boolean, from: number[]} | null} */
 let drag = null;
+const lastMove = { x: NaN, y: NaN };
 
 const layout = () => layoutForField(state.play.field);
 const byId = (id) => state.play.entities.find((e) => e.id === id) || null;
@@ -189,13 +203,66 @@ function setSelected(id) {
 
 function syncControls() {
   sizeRange.value = String(state.scale);
-  zoomGoalBtn.setAttribute('aria-pressed', String(state.zoomGoal));
+  // The label is the action: what the click gets you. The tooltip says what is on screen.
+  zoomGoalBtn.textContent = state.zoomGoal ? 'Zoom full' : 'Zoom on goal';
+  zoomGoalBtn.title = state.zoomGoal ? 'Showing the goal area' : 'Showing the whole field';
+  zoomGoalBtn.dataset.mode = state.zoomGoal ? 'goal' : 'full';
+  for (const btn of orbitButtons) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.orbit === state.orbit));
+  }
+}
+
+/** The point defenders are placed between their attacker and. */
+function orbitTarget() {
+  const l = layout();
+  if (state.orbit === 'brick') return l.brick;
+  if (state.orbit === 'reverseBrick') return l.reverseBrick;
+  return discPosition();
+}
+
+/** The defender marking `e`, judged at the moment the gesture starts. */
+function nearestDefender(e) {
+  let best = null;
+  let bestD = Infinity;
+  for (const d of state.play.entities) {
+    if (d.team !== 'D') continue;
+    const dist = Math.hypot(d.start[0] - e.start[0], d.start[1] - e.start[1]);
+    if (dist < bestD) {
+      bestD = dist;
+      best = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Keep the marked defender between its attacker and the orbit point, at the spacing the
+ * pair already had. Because the direction is recomputed from a continuous function of the
+ * drag, the defender sweeps round on a curve instead of translating stiffly.
+ *
+ * If the orbit point is too close to stand between the two markers, the pair moves rigidly
+ * instead — better a stiff mark than two players drawn on top of each other.
+ */
+function placeOrbiter(o, pair) {
+  const d = byId(pair.id);
+  if (!d) return;
+  const floor = 2 * MARKER.radius * state.scale; // two markers exactly touching
+  const gap = Math.hypot(pair.offset[0], pair.offset[1]);
+  const between = betweenPoint(o.start, orbitTarget(), gap, floor);
+  const pos = between || [o.start[0] + pair.offset[0], o.start[1] + pair.offset[1]];
+  const [x, y] = clampToField(layout(), pos, LIMITS.margin);
+  d.start = [r2(x), r2(y)];
+  faceToward(d, o.start);
+  const g = entityLayer.querySelector(`[data-id="${cssId(d.id)}"]`);
+  if (g) applyEntityTransform(g, d);
+  if (holderId() === d.id) renderDisc();
 }
 
 function updateStatus() {
   const sel = state.selected;
   if (!sel) {
-    statusLine.textContent = 'Drag a player to move them.';
+    statusLine.textContent =
+      `Drag a player to move them. Hold ${PAIR_KEY} and drag an attacker to bring its defender along.`;
   } else if (sel === 'disc') {
     const [x, y] = discPosition();
     statusLine.textContent = holderId()
@@ -253,32 +320,57 @@ function pickAt(p, slopYd) {
   return best;
 }
 
-board.addEventListener('pointerdown', (evt) => {
-  if (!evt.isPrimary || evt.button > 0) return;
-  const p = toField(evt);
-  if (!p) return;
-  const slop = evt.pointerType === 'mouse' ? 0 : HIT_SLOP_PX / pxPerYard;
-  const id = pickAt(p, slop);
+/**
+ * Move gestures. A right-drag and a control-click-drag are the same input spelled two
+ * ways: macOS turns control + left click into a right click, Windows and Linux give you a
+ * real button 2, and trackpads sometimes only offer one of the two. Middle click and the
+ * browser's back/forward buttons are not moves.
+ */
+function isMoveGesture(evt) {
+  if (evt.button === 2) return true;
+  return evt.button === 0 && !!evt.ctrlKey;
+}
+
+/** The same point conversion, from raw client coordinates, for either event family. */
+function pressAt(clientX, clientY, slopYd, pairUp) {
+  const p = toField({ clientX, clientY });
+  if (!p) return false;
+  const id = pickAt(p, slopYd);
   if (!id) {
     setSelected(null);
-    return;
+    return false;
   }
   const cur = id === 'disc' ? discPosition() : byId(id).start;
   drag = { id, dx: cur[0] - p[0], dy: cur[1] - p[1], moved: false, from: [...cur] };
+  // Option carries the defender that marks this attacker along for the ride.
+  if (pairUp && id !== 'disc') {
+    const e = byId(id);
+    const mate = e && e.team === 'O' ? nearestDefender(e) : null;
+    if (mate) {
+      drag.pair = {
+        id: mate.id,
+        offset: [r2(mate.start[0] - e.start[0]), r2(mate.start[1] - e.start[1])],
+      };
+    }
+  }
+  lastMove.x = NaN;
+  lastMove.y = NaN;
   setSelected(id);
   board.classList.add('dragging');
-  try {
-    board.setPointerCapture(evt.pointerId);
-  } catch {
-    /* pointer capture is a nicety, not a requirement */
-  }
-  evt.preventDefault();
-});
+  return true;
+}
 
-board.addEventListener('pointermove', (evt) => {
-  if (!drag) return;
-  const p = toField(evt);
-  if (!p) return;
+/**
+ * The one movement path. Pointer events and mouse events both land here; the second copy
+ * of the same coordinates is dropped, so an engine that sends both does not work twice.
+ */
+function moveTo(clientX, clientY) {
+  if (!drag) return false;
+  if (clientX === lastMove.x && clientY === lastMove.y) return false;
+  lastMove.x = clientX;
+  lastMove.y = clientY;
+  const p = toField({ clientX, clientY });
+  if (!p) return false;
   const target = clampToField(layout(), [p[0] + drag.dx, p[1] + drag.dy], LIMITS.margin);
   drag.moved = true;
 
@@ -288,14 +380,54 @@ board.addEventListener('pointermove', (evt) => {
     coordChip.textContent = `${fmt(target[0])}, ${fmt(target[1])}`;
   } else {
     const e = byId(drag.id);
-    if (!e) return;
+    if (!e) return false;
     e.start = [r2(target[0]), r2(target[1])];
     const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
     if (g) applyEntityTransform(g, e);
+    if (drag.pair) placeOrbiter(e, drag.pair);
     if (holderId() === e.id) renderDisc();
     coordChip.textContent = `${fmt(e.start[0])}, ${fmt(e.start[1])}`;
   }
+  return true;
+}
+
+board.addEventListener('pointerdown', (evt) => {
+  // A mouse is always "primary"; only extra fingers are filtered out here.
+  if (evt.pointerType !== 'mouse' && !evt.isPrimary) return;
+  if (evt.button !== 0 && !isMoveGesture(evt)) return;
+  const slop = evt.pointerType === 'mouse' ? 0 : HIT_SLOP_PX / pxPerYard;
+  if (!pressAt(evt.clientX, evt.clientY, slop, evt.altKey)) return;
+  try {
+    board.setPointerCapture(evt.pointerId);
+  } catch {
+    /* pointer capture is a nicety, not a requirement */
+  }
   evt.preventDefault();
+});
+
+board.addEventListener('pointermove', (evt) => {
+  if (moveTo(evt.clientX, evt.clientY)) evt.preventDefault();
+});
+
+// Some engines are stingy with pointermove while a non-primary button is held: the mouse
+// events still arrive, so they get a second chance. Duplicates are dropped by `lastMove`.
+board.addEventListener('mousedown', (evt) => {
+  if (drag) return; // the pointer event already started this drag
+  if (evt.button !== 0 && !isMoveGesture(evt)) return;
+  if (pressAt(evt.clientX, evt.clientY, 0, evt.altKey)) evt.preventDefault();
+});
+
+window.addEventListener('mousemove', (evt) => {
+  if (drag) moveTo(evt.clientX, evt.clientY);
+});
+
+window.addEventListener('mouseup', () => {
+  if (drag) endDrag({ pointerId: -1 });
+});
+
+// Dragging an <svg> child can start the browser's own image drag and steal the gesture.
+['dragstart', 'selectstart'].forEach((type) => {
+  board.addEventListener(type, (evt) => evt.preventDefault());
 });
 
 function endDrag(evt) {
@@ -306,7 +438,7 @@ function endDrag(evt) {
   try {
     board.releasePointerCapture(evt.pointerId);
   } catch {
-    /* already released */
+    /* already released, or a mouse-event fallback with no capture */
   }
 
   if (finished.id === 'disc' && finished.moved) {
@@ -320,6 +452,20 @@ function endDrag(evt) {
   }
   updateStatus();
 }
+
+/**
+ * The browser's own menu would land on top of the field after a right-drag, so it is
+ * swallowed over the pitch — in the capture phase, because some engines raise
+ * `contextmenu` before the pointer events for the same press.
+ */
+window.addEventListener(
+  'contextmenu',
+  (evt) => {
+    const t = evt.target;
+    if (drag || t === board || (t && t.nodeType === 1 && board.contains(t))) evt.preventDefault();
+  },
+  true,
+);
 
 board.addEventListener('pointerup', endDrag);
 board.addEventListener('pointercancel', endDrag);
@@ -443,6 +589,13 @@ zoomGoalBtn.addEventListener('click', () => {
 window.addEventListener('resize', () => {
   if (state.zoomGoal) renderField();
 });
+orbitGroup.addEventListener('click', (evt) => {
+  const btn = evt.target.closest('[data-orbit]');
+  if (!btn) return;
+  state.orbit = btn.dataset.orbit;
+  syncControls();
+});
+
 resetBtn.addEventListener('click', () => {
   state.play = createPlay('Untitled play');
   state.selected = null;

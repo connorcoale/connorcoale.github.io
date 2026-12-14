@@ -109,9 +109,13 @@ body {
   background: transparent;
 }
 
-/* Zoom-on-goal toggle. The label is the only affordance, so both states carry ink —
-   dark grey while the pitch is at its normal size, light grey once the goal crop is on. */
+/* Zoom toggle. The label names the view the click gives you — "Zoom on goal" while the whole
+   pitch is showing, "Zoom full" while the crop is on — so the button always reads as an
+   action. The two views still differ in ink: dark grey for the whole pitch, light grey while
+   the crop is on. The minimum width stops the toolbar shuffling as the label changes. */
 #zoomGoalBtn {
+  min-width: 6.6rem;
+  text-align: center;
   background: #4a5568;
   border-color: #384152;
   color: #f8fafc;
@@ -121,14 +125,57 @@ body {
   border-color: #f8fafc;
 }
 
-#zoomGoalBtn[aria-pressed='true'] {
+#zoomGoalBtn[data-mode='goal'] {
   background: #d8dfe7;
   border-color: #9aa5b4;
   color: var(--ink);
 }
 
-#zoomGoalBtn[aria-pressed='true']:hover:not(:disabled) {
+#zoomGoalBtn[data-mode='goal']:hover:not(:disabled) {
   border-color: #4a5568;
+}
+
+/* Defender-orbit picker. The label names the group; each option is a button in its own
+   right — bordered, on white, with a gap — so the three read as three things to press
+   rather than as one segmented field. The live one is filled dark. */
+.orbit {
+  display: flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0.14rem 0.16rem;
+  border-radius: 0.45rem;
+  background: rgba(74, 85, 104, 0.09);
+}
+
+.orbit-label {
+  font-size: 0.72rem;
+  color: #374151;
+  padding: 0 0.12rem 0 0.2rem;
+  white-space: nowrap;
+}
+
+.orbit .btn {
+  background: #fff;
+  border: 1px solid #a8c9b7;
+  color: #1f2937;
+  padding: 0.28rem 0.42rem;
+  font-size: 0.76rem;
+}
+
+.orbit .btn:hover:not(:disabled) {
+  border-color: var(--teal);
+  background: #eefaf4;
+}
+
+.toolbar .orbit .btn[aria-pressed='true'] {
+  background: #4a5568;
+  border-color: #384152;
+  color: #f8fafc;
+}
+
+.toolbar .orbit .btn[aria-pressed='true']:hover:not(:disabled) {
+  background: #3c465a;
+  border-color: #384152;
 }
 
 .size {
@@ -399,6 +446,10 @@ body {
 /* ------------------------------------------------------------------ mobile */
 
 @media (max-width: 560px) {
+  .orbit-label {
+    display: none;
+  }
+
   .toolbar {
     top: 0.35rem;
     right: 0.35rem;

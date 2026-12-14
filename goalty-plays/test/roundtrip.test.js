@@ -23,7 +23,7 @@
     serialize,
     validate,
   } = global.Goalty.format;
-  const { LAYOUT_IDS, clampToField, fieldRef, getLayout, isInsideField, zoneAt } = global.Goalty.field;
+  const { LAYOUT_IDS, betweenPoint, clampToField, fieldRef, getLayout, isInsideField, zoneAt } = global.Goalty.field;
 
 const exampleText = readFixture('examples/clear-side-pick-and-roll.glt');
 
@@ -90,6 +90,21 @@ test('a freshly created play round-trips', () => {
     back.entities.map((e) => e.team),
     ['O', 'O', 'O', 'O', 'D', 'D', 'D', 'D'],
   );
+});
+
+test('betweenPoint stands between two points and never past the middle', () => {
+  assert.deepEqual(betweenPoint([0, 0], [10, 0], 2), [2, 0], 'gap away, toward the target');
+  assert.deepEqual(betweenPoint([0, 0], [0, 8], 3), [0, 3], 'works on any bearing');
+  assert.deepEqual(betweenPoint([0, 0], [10, 0], 8), [5, 0], 'clamped to the midpoint');
+  assert.deepEqual(betweenPoint([4, 4], [4, 4 - 10], 1.4), [4, 2.6], 'reads the target back the other way');
+  assert.equal(betweenPoint([5, 5], [5, 5], 1.4), null, 'coincident points have no between');
+  assert.equal(betweenPoint([0, 0], [1, 0], 2, 1.4), null, 'no room at a sane spacing');
+  assert.deepEqual(betweenPoint([0, 0], [6, 0], 2, 1.4), [2, 0], 'room to spare is used');
+  // a defender placed this way touches but never overlaps its attacker, at any distance
+  for (const d of [0.1, 1, 3, 7, 40]) {
+    const p = betweenPoint([0, 0], [d, 0], 1.4, 1.4);
+    assert.ok(p === null || Math.abs(p[0] - Math.min(1.4, d / 2)) < 0.011, `belt ${d}`);
+  }
 });
 
 test('a fresh play starts 4v4 in a goal-area set', () => {

@@ -183,6 +183,26 @@ function num(v, fallback) {
  * Clamp a point into the playing surface, inset by `margin` yards.
  * Used by the loader so an untrusted file can never place a player off-field.
  */
+/**
+ * A point `gap` from `from`, on the straight line to `to` — the "between" placement used
+ * when a defender is held between an attacker and the point it marks.
+ *
+ * Never lands past the midpoint of the two, so the defender stays strictly between them
+ * however far the attacker is dragged, and returns `null` when the two are so close that
+ * there is no room to stand at a decent distance (the caller keeps the pair rigid
+ * instead of stacking the markers).
+ */
+function betweenPoint(from, to, gap, minGap = 0) {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dist = Math.hypot(dx, dy);
+  if (!(dist > 0)) return null;
+  const room = dist / 2;
+  const k = Math.min(Number.isFinite(gap) ? Math.abs(gap) : room, room);
+  if (k < Math.max(0, minGap)) return null;
+  return [round(from[0] + (dx / dist) * k), round(from[1] + (dy / dist) * k)];
+}
+
 function clampToField(layout, [x, y], margin = 0) {
   const m = Number.isFinite(margin) ? Math.max(0, margin) : 0;
   const { x0, y0, x1, y1 } = layout.bounds;
@@ -215,6 +235,7 @@ function round(v) {
     getLayout,
     layoutForField,
     fieldRef,
+    betweenPoint,
     clampToField,
     isInsideField,
     zoneAt,
