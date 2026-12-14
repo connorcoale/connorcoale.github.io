@@ -3043,7 +3043,7 @@ function gifSpan() {
 }
 
 /**
- * Build the GIF bytes. Sampled with `poseAt` at 20 fps and rasterized to a canvas at a
+ * Build the GIF bytes. Sampled with `poseAt` at 30 fps and rasterized to a canvas at a
  * sharp size (the longest side of the selected crop is 1440 px), then a fixed 8-colour
  * palette and full frames written by gif.js. Frames span the animated portion of the play
  * plus a short lead-in/lead-out, and delays are distributed across the centisecond GIF
@@ -3051,7 +3051,7 @@ function gifSpan() {
  */
 async function buildGif(rawName, overlayName) {
   const vb = currentViewBox();
-  const fps = 20;
+  const fps = 30;
   const maxSide = 1440; // high resolution: 1440 px on the longest side of the crop
   const scale = maxSide / Math.max(vb.width, vb.height);
   const width = Math.max(2, Math.round(vb.width * scale));
@@ -3110,7 +3110,7 @@ async function exportGif() {
     const name = GIF.fileName(rawName);
     const span = gifSpan();
     downloadBlob(new Blob([bytes], { type: 'image/gif' }), name);
-    flash(`Saved ${name} · ${(span.end - span.start).toFixed(1)} s at 20 fps`);
+    flash(`Saved ${name} · ${(span.end - span.start).toFixed(1)} s at 30 fps`);
   } catch (err) {
     flash(`GIF export failed: ${(err && err.message) || err}`);
   } finally {
