@@ -65,15 +65,16 @@
       "maxItems": 2
     },
     "waypoint": {
-      "description": "[t, x, y]: the entity is at (x, y) at time t seconds. Sorted by t; one waypoint per time.",
+      "description": "[t, x, y] or [t, x, y, group]: the entity is at (x, y) at time t seconds. Sorted by t; one waypoint per time. The optional fourth element stamps the key as the start of an animation: it owns every key after it on that entity until the next stamp. Two entities sharing a group were recorded as one gesture and are shown on one card.",
       "type": "array",
       "prefixItems": [
         { "type": "number", "minimum": 0, "maximum": 30 },
         { "type": "number" },
-        { "type": "number" }
+        { "type": "number" },
+        { "type": "integer", "minimum": 1 }
       ],
       "minItems": 3,
-      "maxItems": 3
+      "maxItems": 4
     },
     "entity": {
       "type": "object",

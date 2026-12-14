@@ -73,7 +73,46 @@ scoring arrow, no text — every colour and every label on screen belongs to a p
 The goal line between the posts is drawn at normal line weight like everything else.
 `scene.js` emits geometry only, so `fieldMarkup()` contains no `<text>` at all.
 
-### How markers are drawn and grabbed
+### How recorded keyframes are produced
+
+The editor never stores the pointer stream. A right-drag in build mode is captured into a
+buffer (coalesced events, grab offset removed, clamped to the field), and on release
+`path.js` turns it into `waypoints`:
+
+- **simplify** — Ramer–Douglas–Peucker at 0.15 yd. A straight drag of 200 samples becomes
+  two keys; a corner survives.
+- **respace** — only if the simplified path exceeds the remaining key budget
+  (`LIMITS.waypoints`), and always by arc length so the shape is kept.
+- **time** — each segment gets a share of the duration equal to its share of the length, at
+  2 decimals. Times are therefore *not* the wall clock of the drag: a pause while drawing
+  does not become a pause in the play.
+- **duration** — the time spent drawing, clamped to 0.4–3 s, extendable later from the rail.
+
+Keys already inside the new window are replaced, and a track that ends past `duration`
+extends the play. Because the buffer starts at the object's pose at the playhead, consecutive
+tracks join without a jump.
+
+## Animation groups: which keys are one gesture
+
+A keyframe is optionally a 4-tuple: `[t, x, y, group]`. The group is a small positive
+integer that stamps the key as **the start of an animation**. It holds on that entity from
+that key until the next stamped key (or its last key), so it is written once per track.
+
+- A solo right-drag writes one stamp; `Option` + right-drag writes the *same* group on the
+  attacker and on its defender, which is what makes them one card.
+- `trackGroups(play)` is the only reader. Each gesture comes back as
+  `{ group, t0, t1, ids, runs }`, where `ids` is ordered attackers-first and `runs` is one
+  `{ id, t0, t1 }` per object the gesture moves. The timeline draws a bar per run — that is
+  how a paired draw becomes two bars in one column — and the "jump to this animation" click
+  is an expression of the same function, so the panel cannot show a track that is not in
+  the file.
+- Hand-written files and older plays simply omit the fourth element: ungrouped keys are a
+  path with no animation, which is exactly what they are.
+- The timeline's width, its provisional (hatched) bar while a gesture is being drawn, and
+  the playhead are all editor state. None of them is written, and none of them can disagree
+  with the file on load: the bars are re-derived from the keys every time.
+
+## How markers are drawn and grabbed
 
 `MARKER` holds the only sizes: a player marker is a **1 yd** radius circle and the disc
 is `(0.64 * 2) / 3` ≈ **0.43 yd** — both multiplied by the view-only size slider

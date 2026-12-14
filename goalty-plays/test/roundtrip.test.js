@@ -19,8 +19,11 @@
     VERSION,
     createPlay,
     normalize,
+    nextGroup,
     parse,
+    poseAt,
     serialize,
+    trackGroups,
     validate,
   } = global.Goalty.format;
   const { LAYOUT_IDS, betweenPoint, clampToField, fieldRef, getLayout, isInsideField, zoneAt } = global.Goalty.field;
@@ -90,6 +93,62 @@ test('a freshly created play round-trips', () => {
     back.entities.map((e) => e.team),
     ['O', 'O', 'O', 'O', 'D', 'D', 'D', 'D'],
   );
+});
+
+test('poseAt reads the timeline: hold, interpolate, hold', () => {
+  const play = createPlay('t');
+  const o1 = play.entities.find((e) => e.id === 'o1');
+  // straight line, 10 -> 20 over 2 s, then a second leg 20 -> 12 y over 4 s
+  o1.waypoints = [
+    [2, 20, 13],
+    [4, 12, 13],
+  ];
+  const at = (t, id = 'o1') => {
+    const p = poseAt(play, t).entities.find((e) => e.id === id);
+    return [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000];
+  };
+  assert.deepEqual(at(0), [27.67, 13], 't=0 is the start position');
+  assert.deepEqual(at(1), [23.835, 13], 'halfway along the first leg');
+  assert.deepEqual(at(2), [20, 13], 'lands exactly on the keyframe');
+  assert.deepEqual(at(3), [16, 13], 'halfway along the second leg');
+  assert.deepEqual(at(4), [12, 13], 'lands on the last keyframe');
+  assert.deepEqual(at(9.9), [12, 13], 'held after the last keyframe');
+  assert.deepEqual(at(-5), [27.67, 13], 'a time before the play is clamped to the start');
+  assert.deepEqual(at(999), [12, 13], 'a time past the end is clamped to the end');
+
+  // the same t gives every player a position, and the others have not moved
+  assert.deepEqual(at(3, 'o2'), [30.67, 17]);
+  // the disc rides its holder, at the holder's centre
+  const held = poseAt(play, 1);
+  assert.equal(held.disc.holder, 'o1');
+  assert.deepEqual([held.disc.x, held.disc.y], [23.835, 13], 'the disc is with the moving holder');
+});
+
+test('poseAt switches the disc between a flight path and a holder', () => {
+  const play = createPlay('t');
+  play.disc.states = [
+    [0, null],
+    [2, 'o2'],
+  ];
+  play.disc.flight = [
+    [0, 10, 13],
+    [2, 20, 13],
+  ];
+  const disc = (t) => {
+    const d = poseAt(play, t).disc;
+    return [d.holder, Math.round(d.x * 1000) / 1000, Math.round(d.y * 1000) / 1000];
+  };
+  assert.deepEqual(disc(0), [null, 10, 13], 'loose at the throw');
+  assert.deepEqual(disc(1), [null, 15, 13], 'mid-flight');
+  assert.deepEqual(disc(2), ['o2', 30.67, 17], 'caught: back on a rim');
+  assert.deepEqual(disc(2.5), ['o2', 30.67, 17], 'still held afterwards');
+
+  // a throw that is caught and thrown again
+  play.disc.states = [[0, 'o3'], [1, null], [3, 'o1']];
+  play.disc.flight = [[1, 30.67, 9], [3, 27.67, 13]];
+  assert.deepEqual(disc(0.5), ['o3', 30.67, 9], 'held by o3 first');
+  assert.deepEqual(disc(2), [null, 29.17, 11], 'in the air between them');
+  assert.deepEqual(disc(3), ['o1', 27.67, 13], 'caught by o1');
 });
 
 test('betweenPoint stands between two points and never past the middle', () => {
@@ -391,5 +450,111 @@ test('zoneAt classifies the rect zones', () => {
   assert.equal(zoneAt(l, [5, 13]), 'clear-box');
   assert.equal(zoneAt(l, [20, 13]), 'central-zone');
   assert.equal(zoneAt(l, [40, 13]), 'goal-box');
+});
+
+/* ------------------------------------------------------------ the rail index */
+
+test('trackGroups reads animations back out of the keyframes', () => {
+  const play = createPlay('groups');
+  const o1 = play.entities.find((e) => e.id === 'o1');
+  const d1 = play.entities.find((e) => e.id === 'd1');
+  o1.waypoints = [[0, 27.67, 13, 1], [0.5, 29, 15], [1, 30, 16], [3, 30, 16, 2], [4, 33, 18]];
+  d1.waypoints = [[3, 31, 14, 2], [4, 34, 16]];
+
+  const groups = trackGroups(play);
+  assert.equal(groups.length, 2, 'two gestures, two cards');
+  assert.deepEqual(
+    groups[0],
+    { group: 1, t0: 0, t1: 1, ids: ['o1'], runs: [{ id: 'o1', t0: 0, t1: 1 }] },
+    'the solo one: one bar, on one lane',
+  );
+  assert.deepEqual(
+    groups[1],
+    {
+      group: 2,
+      t0: 3,
+      t1: 4,
+      ids: ['o1', 'd1'],
+      runs: [
+        { id: 'o1', t0: 3, t1: 4 },
+        { id: 'd1', t0: 3, t1: 4 },
+      ],
+    },
+    'the pair: one bar on each lane, same span so they line up in the same column',
+  );
+  assert.equal(nextGroup(play), 3, 'the next gesture gets a fresh id');
+});
+
+test('a run stops at the next gesture, so one lane can hold two bars', () => {
+  const play = createPlay('two on one lane');
+  const o3 = play.entities.find((e) => e.id === 'o3');
+  o3.waypoints = [[1, 30, 9, 1], [1.5, 31, 9], [4, 31, 9, 2], [4.5, 32, 9]];
+
+  const [first, second] = trackGroups(play);
+  assert.deepEqual(first.runs, [{ id: 'o3', t0: 1, t1: 1.5 }], 'the first gesture ends where the second starts');
+  assert.deepEqual(second.runs, [{ id: 'o3', t0: 4, t1: 4.5 }], 'and the second owns its own keys');
+});
+
+test('concurrent gestures keep separate spans, which is what the lanes draw', () => {
+  const play = createPlay('concurrent');
+  const get = (id) => play.entities.find((e) => e.id === id);
+  // o1 and d1 move together for 1 s; o2 starts halfway through and runs 2 s.
+  get('o1').waypoints = [[1, 27, 13, 1], [2, 29, 15]];
+  get('d1').waypoints = [[1, 29, 13, 1], [2, 31, 15]];
+  get('o2').waypoints = [[1.5, 30, 17, 2], [3.5, 33, 19]];
+
+  const groups = trackGroups(play);
+  assert.deepEqual(
+    groups.map((g) => [g.group, g.t0, g.t1]),
+    [[1, 1, 2], [2, 1.5, 3.5]],
+    'each gesture keeps its own clock, so overlapping bars read as overlap',
+  );
+  assert.deepEqual(groups[0].runs, [{ id: 'o1', t0: 1, t1: 2 }, { id: 'd1', t0: 1, t1: 2 }], 'the pair shares a span');
+  assert.deepEqual(groups[1].runs, [{ id: 'o2', t0: 1.5, t1: 3.5 }], 'the late cut is its own bar');
+});
+
+test('trackGroups ignores keys that belong to no animation', () => {
+  const play = createPlay('plain');
+  const o1 = play.entities.find((e) => e.id === 'o1');
+  o1.waypoints = [[0, 27, 13], [1, 28, 14]];
+  assert.deepEqual(trackGroups(play), [], 'an ungrouped path is not a card');
+  assert.equal(nextGroup(play), 1, 'the first gesture is group 1');
+});
+
+test('the group id survives a round trip and only rides on the first key', () => {
+  const play = createPlay('stamped');
+  const o2 = play.entities.find((e) => e.id === 'o2');
+  o2.waypoints = [[0, 30.67, 17, 4], [0.4, 31, 18], [0.8, 32, 19]];
+
+  const text = serialize(play);
+  assert.ok(text.includes('[0,30.67,17,4]'), 'the stamp is written once');
+  assert.ok(!text.includes('[0.4,31,18,4]'), 'and only on the first key');
+
+  const back = parse(text).play;
+  assert.deepEqual(back.entities.find((e) => e.id === 'o2').waypoints, o2.waypoints, 'byte-stable');
+  assert.deepEqual(
+    trackGroups(back)[0],
+    { group: 4, t0: 0, t1: 0.8, ids: ['o2'], runs: [{ id: 'o2', t0: 0, t1: 0.8 }] },
+    'still one bar',
+  );
+});
+
+test('a bad group value is dropped, not fatal', () => {
+  const data = {
+    format: 'goaltimate-play',
+    version: 1,
+    name: 'bad group',
+    field: { layout: 'usa-4v4-rect', length: 46, width: 26, units: 'yd' },
+    duration: 10,
+    entities: [
+      { id: 'o1', team: 'O', label: '1', start: [20, 13], facing: 0, waypoints: [[1, 20, 13, 'nope'], [2, 21, 14, 3]] },
+    ],
+    disc: { states: [[0, 'o1']], flight: [] },
+  };
+  const { play, warnings } = normalize(data);
+  const keys = play.entities[0].waypoints;
+  assert.deepEqual(keys[0], [1, 20, 13], 'the bad stamp is dropped, the key survives');
+  assert.deepEqual(keys[1], [2, 21, 14, 3], 'the good one is kept');
+  assert.ok(warnings.some((w) => /bad group/.test(w)), 'and it says so');
 });
 })(globalThis);

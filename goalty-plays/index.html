@@ -18,6 +18,7 @@
            The rosters are fixed at four per side, so there is nothing to add or delete —
            only the view controls live here: player size and the zoom-on-goal crop. -->
       <div class="toolbar" role="group" aria-label="View options">
+        <button id="buildBtn" type="button" class="btn" aria-pressed="false">Start building</button>
         <label class="size">
           <span class="sr">Player size</span>
           <input
@@ -48,6 +49,51 @@
         <button id="resetBtn" type="button" class="btn ghost">Reset</button>
       </div>
 
+      <!--
+        One lane per object, always in the same order: the disc on top, then the four
+        attackers, then the four defenders. A gesture draws a bar in the lane of everything
+        it moves, so two players cutting at once are two bars in the same column and overlap
+        is something you see rather than something you work out. Playback sits above it
+        because the playhead is the thing the lanes are read against.
+      -->
+      <aside class="rail" id="rail" aria-label="Playback and tracks">
+        <div class="rail-transport">
+          <button id="playBtn" type="button" class="btn ghost" aria-pressed="false" aria-label="Play">
+            <svg class="ico ico-play" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M3 1.6 10.4 6 3 10.4Z" />
+            </svg>
+            <svg class="ico ico-pause" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M3 1.7h2.2v8.6H3zm3.8 0H9v8.6H6.8z" />
+            </svg>
+          </button>
+          <output id="timeLabel" class="time" for="scrub">0.0 / 10.0 s</output>
+        </div>
+        <!-- The scrubber shares the lane's grid, so its dot travels the same 0–duration
+             span as the playhead: drag the dot and the line under the tracks follows it. -->
+        <div class="rail-scrub">
+          <label class="scrub">
+            <span class="sr">Playhead</span>
+            <input
+              id="scrub"
+              type="range"
+              min="0"
+              max="10"
+              step="0.05"
+              value="0"
+              aria-label="Playhead, in seconds"
+            />
+          </label>
+        </div>
+        <div class="rail-scale">
+          <span class="rail-scale-label" aria-hidden="true">0 s</span>
+          <span class="rail-scale-end" id="railEnd">10.0 s</span>
+        </div>
+        <div class="rail-body">
+          <ol class="rail-rows" id="railRows"></ol>
+          <span class="rail-head" id="railHead" aria-hidden="true"></span>
+        </div>
+      </aside>
+
       <main class="field-wrap">
         <svg
           id="board"
@@ -58,6 +104,7 @@
         >
           <g id="scene">
             <g id="fieldLayer" aria-hidden="true"></g>
+            <g id="previewLayer" aria-hidden="true"></g>
             <g id="entityLayer"></g>
             <g id="discLayer"></g>
           </g>
@@ -120,6 +167,7 @@
     <script defer src="field.js"></script>
     <script defer src="format.js"></script>
     <script defer src="scene.js"></script>
+    <script defer src="path.js"></script>
     <script defer src="playmaker.js"></script>
   </body>
 </html>

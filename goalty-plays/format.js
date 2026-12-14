@@ -56,6 +56,132 @@ const r1 = (v) => Math.round(v * 10) / 10;
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+/* --------------------------------------------------------------------- time */
+
+/**
+ * Where one object is at time `t`. `start` is the position at t = 0 (an entity always has
+ * one); the disc has none, so it passes the flight keys alone and its own first key is the
+ * floor. Motion is straight lines between stops, held flat before the first and after the
+ * last — the same reading the file is written with, so playback never invents a path.
+ */
+function lerpStops(stops, t) {
+  if (!stops.length) return null;
+  if (t <= stops[0][0]) return [stops[0][1], stops[0][2]];
+  const last = stops[stops.length - 1];
+  if (t >= last[0]) return [last[1], last[2]];
+  let i = 0;
+  while (i < stops.length - 1 && stops[i + 1][0] <= t) i += 1;
+  const a = stops[i];
+  const b = stops[i + 1];
+  const span = b[0] - a[0];
+  const u = span > 0 ? (t - a[0]) / span : 1;
+  return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+}
+
+function withStart(start, keys) {
+  const stops = [];
+  if (start) stops.push([0, start[0], start[1]]);
+  for (const k of keys || []) stops.push([k[0], k[1], k[2]]);
+  stops.sort((a, b) => a[0] - b[0]);
+  return stops;
+}
+
+/**
+ * The animations in a play, read back out of the keyframes rather than kept beside them.
+ *
+ * A stamp on a key says "an animation starts here", and it holds from that key until the
+ * next stamp on the same object (or its last key). That is why the id only has to be
+ * written once per track: everything after it is that animation.
+ *
+ * Each gesture comes back as its overall span plus one `run` per object it moves — the runs
+ * are what the timeline draws, and they are what make concurrency visible: two attackers
+ * cutting at once are two bars in the same column. `ids` lists who moves, attackers first.
+ */
+function trackGroups(play) {
+  const teamOf = new Map();
+  for (const e of (play && play.entities) || []) teamOf.set(e.id, e.team);
+  const found = new Map();
+  for (const e of (play && play.entities) || []) {
+    const keys = [...(e.waypoints || [])].sort((a, b) => a[0] - b[0]);
+    let owner = 0;
+    let run = null;
+    for (const k of keys) {
+      const stamp = k.length > 3 ? k[3] : 0;
+      if (stamp) owner = stamp;
+      if (!owner) continue;
+      let rec = found.get(owner);
+      if (!rec) {
+        rec = { group: owner, t0: k[0], t1: k[0], ids: [], runs: [] };
+        found.set(owner, rec);
+      }
+      if (stamp || !run || run.id !== e.id) {
+        run = { id: e.id, t0: k[0], t1: k[0] };
+        rec.runs.push(run);
+      }
+      if (k[0] < rec.t0) rec.t0 = k[0];
+      if (k[0] > rec.t1) rec.t1 = k[0];
+      if (k[0] < run.t0) run.t0 = k[0];
+      if (k[0] > run.t1) run.t1 = k[0];
+      if (!rec.ids.includes(e.id)) rec.ids.push(e.id);
+    }
+  }
+  const order = (id) => (teamOf.get(id) === 'O' ? 0 : 1);
+  const out = [...found.values()].sort((a, b) => a.t0 - b.t0 || a.group - b.group);
+  for (const rec of out) {
+    rec.t0 = r2(rec.t0);
+    rec.t1 = r2(rec.t1);
+    rec.ids.sort((a, b) => order(a) - order(b) || String(a).localeCompare(String(b)));
+    for (const run of rec.runs) {
+      run.t0 = r2(run.t0);
+      run.t1 = r2(run.t1);
+    }
+    // attackers first, like `ids`: the timeline reads top-down, so the runs should too
+    rec.runs.sort((a, b) => a.t0 - b.t0 || order(a.id) - order(b.id) || String(a.id).localeCompare(String(b.id)));
+  }
+  return out;
+}
+
+/** A fresh group id for a new gesture: one past every group already in the play. */
+function nextGroup(play) {
+  let max = 0;
+  for (const rec of trackGroups(play)) if (rec.group > max) max = rec.group;
+  return max + 1;
+}
+
+/**
+ * The whole field at time `t`: every player's position and the disc's owner and position.
+ * This is the one place that reads the timeline, so the canvas, the file and the tests
+ * cannot drift apart. View state (marker scale, zoom) is deliberately absent: the disc's
+ * tangent offset from its holder's rim is a drawing concern, not a play fact.
+ */
+function poseAt(play, t) {
+  const duration = isNum(play && play.duration) ? play.duration : 0;
+  const time = clamp(isNum(t) ? t : 0, 0, duration);
+  const where = new Map();
+  const entities = [];
+  for (const e of play.entities) {
+    const p = lerpStops(withStart(e.start, e.waypoints), time) || e.start;
+    where.set(e.id, p);
+    entities.push({ id: e.id, team: e.team, x: p[0], y: p[1], facing: e.facing || 0 });
+  }
+
+  const disc = play.disc || { states: [], flight: [] };
+  let holder = null;
+  for (const [st, who] of disc.states || []) {
+    if (st > time) break;
+    // A state that names nobody is a release; it clears the owner, it does not skip.
+    holder = who && where.has(who) ? who : null;
+  }
+  if (holder) {
+    const [x, y] = where.get(holder);
+    return { time, entities, disc: { holder, x, y } };
+  }
+  const flight = lerpStops(withStart(null, disc.flight), time);
+  const fallback = [play.field.length / 2, play.field.width / 2];
+  const [x, y] = flight || fallback;
+  return { time, entities, disc: { holder: null, x, y } };
+}
+
 /* ------------------------------------------------------------------- create */
 
 /** Two markers this far apart read as touching at the default player size. */
@@ -303,12 +429,20 @@ function normalizeWaypoints(raw, duration, layout, warn, owner) {
       warn(`${owner}: waypoint ${i} is malformed (need [t, x, y]); dropped.`);
       continue;
     }
+    // The optional fourth element is the animation this key belongs to. Absent or 0 means
+    // "an unclaimed key", which is what a hand-written file and an older play both give.
+    const raw4 = Array.isArray(entry) ? entry[3] : isObject(entry) ? entry.group : undefined;
+    let group = 0;
+    if (raw4 !== undefined && raw4 !== null) {
+      if (isNum(raw4) && raw4 >= 0) group = Math.round(raw4);
+      else warn(`${owner}: waypoint ${i} has a bad group (${raw4}); dropped.`);
+    }
     const tt = r2(clamp(t, 0, duration));
     if (tt !== r2(t)) warn(`${owner}: waypoint at t=${r2(t)} clamped to ${tt}.`);
     const p = pointInLayout(layout, [x, y], warn, `${owner}: waypoint ${i}`);
     if (!p) continue;
     if (byTime.has(tt)) warn(`${owner}: two waypoints at t=${tt}; kept the last.`);
-    byTime.set(tt, [tt, p[0], p[1]]);
+    byTime.set(tt, group ? [tt, p[0], p[1], group] : [tt, p[0], p[1]]);
   }
   const out = [...byTime.values()].sort((a, b) => a[0] - b[0]);
   if (out.length > LIMITS.waypoints) {
@@ -398,7 +532,9 @@ function serialize(play, { pretty = false } = {}) {
       label: e.label,
       start: [r2(e.start[0]), r2(e.start[1])],
       facing: r1(e.facing),
-      waypoints: e.waypoints.map(([t, x, y]) => [r2(t), r2(x), r2(y)]),
+      waypoints: e.waypoints.map(([t, x, y, group]) =>
+        group ? [r2(t), r2(x), r2(y), Math.round(group)] : [r2(t), r2(x), r2(y)],
+      ),
     })),
     disc: {
       states: p.disc.states.map(([t, id]) => [r2(t), id]),
@@ -442,6 +578,9 @@ function validate(data) {
     LIMITS,
     GltError,
     createPlay,
+    poseAt,
+    trackGroups,
+    nextGroup,
     normalize,
     serialize,
     parse,

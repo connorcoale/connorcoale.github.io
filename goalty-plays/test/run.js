@@ -18,7 +18,9 @@
     'field.js',
     'format.js',
     'scene.js',
+    'path.js',
     'test/roundtrip.test.js',
+    'test/path.test.js',
     'test/scene.test.js',
   ];
 

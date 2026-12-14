@@ -77,9 +77,140 @@ body {
   max-width: calc(100% - 1rem);
 }
 
+/* Playback no longer floats on its own: the playhead and the lanes are one instrument, read
+   against each other, so the button and the slider sit directly above the tracks. */
+.rail-transport {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.rail-transport .time {
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  color: #374151;
+  white-space: nowrap;
+}
+
+/* A transport button, not a word: the triangle and the two bars are legible at a glance
+   from across a room, where "Play"/"Pause" at any size is not. */
+#playBtn {
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  background: #4a5568;
+  border-color: #384152;
+  color: #f8fafc;
+}
+
+#playBtn .ico {
+  width: 0.82rem;
+  height: 0.82rem;
+  fill: currentColor;
+}
+
+#playBtn .ico-pause,
+#playBtn[aria-pressed='true'] .ico-play {
+  display: none;
+}
+
+#playBtn[aria-pressed='true'] .ico-pause {
+  display: block;
+}
+
+#playBtn:hover:not(:disabled) {
+  border-color: #f8fafc;
+}
+
+#playBtn[aria-pressed='true'] {
+  background: #d8dfe7;
+  border-color: #9aa5b4;
+  color: var(--ink);
+}
+
+/* The scrubber and the playhead must be the same instrument, so the scrubber sits on the
+   lane's grid: same label column, same gap, same 0..duration span. The input itself is
+   widened by one thumb and pulled out by half of it, which makes the dot's centre travel
+   from the lane's left edge to its right edge — the two ends of the head's travel. The
+   line is drawn by the wrapper so it stops exactly at the lane's edges. */
+.rail-scrub {
+  display: grid;
+  grid-template-columns: var(--label) 1fr;
+  gap: 0.2rem;
+  margin-top: -0.06rem;
+}
+
+.rail-scrub .scrub {
+  position: relative;
+  display: block;
+  grid-column: 2;
+  height: var(--thumb);
+}
+
+.rail-scrub .scrub::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: rgba(15, 23, 42, 0.16);
+}
+
+#scrub {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: calc(100% + var(--thumb));
+  margin: 0 calc(var(--thumb) / -2);
+  height: var(--thumb);
+  background: transparent;
+  cursor: pointer;
+}
+
+#scrub::-webkit-slider-runnable-track {
+  height: var(--thumb);
+  background: transparent;
+}
+
+#scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  border-radius: 50%;
+  border: 1px solid #17948d;
+  background: var(--teal);
+}
+
+#scrub::-moz-range-track {
+  height: var(--thumb);
+  background: transparent;
+}
+
+#scrub::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border-radius: 50%;
+  border: 1px solid #17948d;
+  background: var(--teal);
+}
+
+#scrub:focus-visible {
+  outline: 2px solid #0f172a;
+  outline-offset: 3px;
+  border-radius: 0.3rem;
+}
+
 .btn {
   font: inherit;
-  font-size: 0.82rem;
+  /* Button text runs at 1.5x the old 0.82rem: these are the only words on the page, and
+     they are read at arm's length while someone is talking over the diagram. */
+  font-size: 1.23rem;
   line-height: 1.1;
   padding: 0.36rem 0.6rem;
   border-radius: 0.45rem;
@@ -114,7 +245,7 @@ body {
    action. The two views still differ in ink: dark grey for the whole pitch, light grey while
    the crop is on. The minimum width stops the toolbar shuffling as the label changes. */
 #zoomGoalBtn {
-  min-width: 6.6rem;
+  min-width: 9.4rem;
   text-align: center;
   background: #4a5568;
   border-color: #384152;
@@ -135,6 +266,226 @@ body {
   border-color: #4a5568;
 }
 
+.dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--o);
+  flex: 0 0 auto;
+}
+
+.dot[data-team='D'] {
+  background: var(--d);
+}
+
+.dot[data-team='disc'] {
+  background: #475569;
+}
+
+/* The timeline. Right-hand side, under the toolbar so it never covers a control, and
+   transparent around the panel so the pitch behind it still works. Fixed height: nine
+   lanes are always there, whether or not anything has been recorded in them yet. */
+.rail {
+  --label: 2.6rem;
+  --row: 1.02rem;
+  --thumb: 0.62rem;
+  position: absolute;
+  top: 3.6rem;
+  right: 0.5rem;
+  z-index: 2;
+  /* playmaker.js sets this in px to whatever the pitch leaves free; these are the
+     fallbacks for the cases where there is nothing to set it from (a phone, or before the
+     board has been measured). */
+  width: 15rem;
+  max-width: calc(100vw - 1rem);
+  display: grid;
+  gap: 0.24rem;
+  padding: 0.34rem 0.4rem 0.4rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(168, 201, 183, 0.75);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 8px 22px rgba(20, 52, 43, 0.1);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.rail[hidden] {
+  display: none;
+}
+
+/* A scale, not a ruler: two numbers are enough to read a bar against. */
+.rail-scale {
+  display: grid;
+  grid-template-columns: var(--label) 1fr 1fr;
+  gap: 0.2rem;
+  margin-bottom: -0.1rem;
+  font-size: 0.56rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: #7c8b86;
+}
+
+.rail-scale-label {
+  grid-column: 2;
+}
+
+.rail-scale-end {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.rail-body {
+  position: relative;
+}
+
+.rail-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.14rem;
+}
+
+.track-row {
+  display: grid;
+  grid-template-columns: var(--label) 1fr;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.track-name {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #334155;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.track-lane {
+  position: relative;
+  height: calc(var(--row) - 0.2rem);
+  border-radius: 0.22rem;
+  /* A faint well with a one-second grid, so a bar can be read against the clock and two
+     lanes can be compared by eye. --sec is set from the measured lane width. */
+  background-color: rgba(15, 23, 42, 0.05);
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(15, 23, 42, 0.11) 0 1px,
+    transparent 1px var(--sec, 18px)
+  );
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.05);
+}
+
+.track-row.is-selected .track-lane {
+  background: rgba(32, 178, 170, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(32, 178, 170, 0.35);
+}
+
+.track-row.is-selected .track-name {
+  color: var(--o-ink);
+}
+
+/* One bar per gesture per object. Position and width are percentages of the play's
+   duration, so every lane shares a clock and overlap lines up down the column. */
+.bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 0.3rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.18rem;
+  background: var(--o);
+  opacity: 0.6;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 90ms ease-out;
+}
+
+.bar[data-id='d1'],
+.bar[data-id='d2'],
+.bar[data-id='d3'],
+.bar[data-id='d4'] {
+  background: var(--d);
+}
+
+.bar[data-id='disc'] {
+  background: #475569;
+}
+
+.bar:hover,
+.bar:focus-visible {
+  opacity: 1;
+  outline: 2px solid #0f172a;
+  outline-offset: 1px;
+}
+
+/* Whatever is happening at the playhead is the only thing at full strength. */
+.bar.is-live {
+  opacity: 1;
+}
+
+/* The track being drawn, before it is a track: same lane, same start, hatched so it reads
+   as "not yet" while it grows to the length the release will commit. */
+.bar.is-provisional {
+  opacity: 1;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.6) 0 2px,
+    transparent 2px 4px
+  );
+  outline: 1px dashed #1e293b;
+  outline-offset: 0;
+}
+
+/* The playhead, drawn across every lane at once: this is what turns nine rows into
+   one moment. Positioned in px against the first lane, so it cannot drift from the bars. */
+.rail-head {
+  position: absolute;
+  top: -0.1rem;
+  bottom: -0.1rem;
+  width: 1px;
+  background: #0f172a;
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* Build mode. The button names the action that leaves the mode ("Stop building"), and the
+   pressed state is the mode indicator: teal fill, dark ink for contrast. The orbit picker
+   only has a job while building (that is when a pair is recorded), so it fades out of the
+   way otherwise instead of pretending to do something. */
+#buildBtn {
+  margin-left: 0.1rem;
+}
+
+#buildBtn[aria-pressed='true'] {
+  background: var(--teal);
+  border-color: #17948d;
+  color: #0f172a;
+}
+
+.toolbar .orbit[data-idle='true'] {
+  opacity: 0.5;
+}
+
+/* The path being drawn: dashed, untinted, thinner than a field line's worth of ink so the
+   preview never competes with the players it runs between. */
+.preview-path {
+  fill: none;
+  stroke: var(--teal);
+  stroke-width: 0.16px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 0.5 0.4;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
 /* Defender-orbit picker. The label names the group; each option is a button in its own
    right — bordered, on white, with a gap — so the three read as three things to press
    rather than as one segmented field. The live one is filled dark. */
@@ -148,7 +499,7 @@ body {
 }
 
 .orbit-label {
-  font-size: 0.72rem;
+  font-size: 1.08rem;
   color: #374151;
   padding: 0 0.12rem 0 0.2rem;
   white-space: nowrap;
@@ -159,7 +510,7 @@ body {
   border: 1px solid #a8c9b7;
   color: #1f2937;
   padding: 0.28rem 0.42rem;
-  font-size: 0.76rem;
+  font-size: 1.14rem;
 }
 
 .orbit .btn:hover:not(:disabled) {
@@ -352,6 +703,13 @@ body {
   cursor: grab;
 }
 
+/* Build mode draws rather than places, so the field says so before you press:
+   the right button is the one that works, and the cursor is the only warning you get. */
+.is-building .entity,
+.is-building .disc-group {
+  cursor: crosshair;
+}
+
 .dragging .entity,
 .dragging .disc-group {
   cursor: grabbing;
@@ -458,12 +816,42 @@ body {
   }
 
   .btn {
-    font-size: 0.76rem;
-    padding: 0.32rem 0.45rem;
+    font-size: 1.14rem;
+    padding: 0.3rem 0.42rem;
   }
 
   .hint {
     right: 0.5rem;
     bottom: 0.5rem;
+  }
+
+  /* The toolbar takes more rows here, so the timeline starts below it. It gets narrower
+     but keeps every lane: the bars are the point, and a hidden lane is a lie about the
+     play. The transport inside shrinks with it. */
+  .rail {
+    --label: 2.05rem;
+    --row: 0.92rem;
+    top: 5.3rem;
+    right: 0.3rem;
+    width: 10.4rem;
+    gap: 0.18rem;
+    padding: 0.28rem 0.32rem 0.34rem;
+  }
+
+  .rail-transport {
+    gap: 0.22rem;
+  }
+
+  .rail-transport .time {
+    font-size: 0.62rem;
+  }
+
+  #playBtn {
+    width: 1.6rem;
+    height: 1.6rem;
+  }
+
+  .track-name {
+    font-size: 0.56rem;
   }
 }
