@@ -215,12 +215,16 @@ function createPlay(name = 'Untitled play') {
   // screen (the scene rotates 90 degrees), so the screen-left pole is the larger y.
   const leftPole = Math.max(layout.hoopPosts[0][1], layout.hoopPosts[1][1]);
   const rightPole = Math.min(layout.hoopPosts[0][1], layout.hoopPosts[1][1]);
+  const goalLine = layout.goalLineX;
   const spots = [
     [brick[0] - 5, cy], // 1: 5 yd north of the brick
-    [brick[0] - 2, leftPole + 1], // 2: 2 yd north of the brick, 1 yd left of the left pole
-    [brick[0] - 2, rightPole - 1], // 3: 2 yd north of the brick, 1 yd right of the right pole
+    [goalLine - 1, leftPole + 2], // 2: 2 yd left of the left pole, 1 yd up
+    [goalLine + 1, rightPole - 2], // 3: 2 yd right of the right pole, 1 yd down
     [reverseBrick[0] + 1, cy], // 4: 1 yd south of the reverse brick
   ];
+  // What each defender is marking *against*: the two wide attackers are stood on the goal
+  // side of a pole, so their defenders belong on that same line, not out on the brick line.
+  const aims = [reverseBrick, [goalLine, leftPole], [goalLine, rightPole], reverseBrick];
   const at = ([x, y]) => [r2(x), r2(y)];
   const entities = spots.map((spot, i) => {
     const n = i + 1;
@@ -230,7 +234,7 @@ function createPlay(name = 'Untitled play') {
   });
   spots.forEach((spot, i) => {
     const n = i + 1;
-    const mark = markSpot(spot, reverseBrick);
+    const mark = markSpot(spot, aims[i]);
     entities.push({
       id: `d${n}`,
       team: 'D',

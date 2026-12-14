@@ -6,7 +6,7 @@
   'use strict';
 
   const { test, assert } = global.GoaltyTest;
-  const { TOLERANCE, simplify, arcLength, resample, trackKeys } = global.Goalty.path;
+  const { TOLERANCE, simplify, arcLength, resample, progress, trackKeys } = global.Goalty.path;
 
   /** A straight line of n points, so simplification has something to throw away. */
   const line = (n, x0 = 0, y0 = 0, x1 = 10, y1 = 0) =>
@@ -109,5 +109,43 @@
     }
     const drawn = arcLength(keys.map(([, x, y]) => [x, y]));
     assert.ok(Math.abs(drawn - arcLength(arc)) < 0.1, 'the drawn length survives');
+  });
+
+  test('progress is cumulative distance, one entry per sample', () => {
+    assert.deepEqual(progress([[0, 0], [3, 4], [3, 14]]), [0, 5, 15], 'pythagorean steps');
+    assert.deepEqual(progress([[2, 2]]), [0], 'a single sample has covered nothing');
+    assert.deepEqual(progress([]), [], 'nothing drawn, nothing timed');
+  });
+
+  test('a paired track borrows the gesture clock, so the pair stays a pair', () => {
+    // One gesture: the attacker covers 10 yd, its marker covers 5 — sampled at the same
+    // instants. Timed independently each is stretched over the whole duration, and the pair
+    // drifts apart as it plays; on one clock every vertex lands when it was drawn.
+    const bent = [[0, 0], [2, 0], [2, 6], [8, 6]]; // 14 yd of path
+    const clock = progress(bent);
+
+    // A marker that only covers a third of the ground, drawn at the same instants.
+    const marker = [[4, 4], [5, 5], [6, 9], [8, 10]]; // 7.8 yd of path, no collinear vertices
+    const alone = trackKeys(marker, 0, 7);
+    const shared = trackKeys(marker, 0, 7, Infinity, clock);
+
+    assert.equal(shared[0][0], 0, 'starts at t0');
+    assert.equal(shared[shared.length - 1][0], 7, 'ends exactly at the end');
+    assert.deepEqual(shared.map(([t]) => t), [0, 1, 4, 7],
+      'vertex times come from the gesture clock, not from the marker\'s own shorter path');
+    assert.deepEqual(alone.map(([t]) => t), [0, 1.27, 4.99, 7],
+      'timed alone, the same marker stretches its own path over the whole duration');
+  });
+
+  test('the clock survives the key budget being cut', () => {
+    const pts = Array.from({ length: 40 }, (_, i) => [i * 0.1, Math.sin(i * 0.3) * 2]);
+    const clock = progress(pts);
+    const keys = trackKeys(pts, 1, 3, 6, clock);
+    assert.ok(keys.length <= 6, 'the budget is respected');
+    assert.equal(keys[0][0], 1, 'starts at t0');
+    assert.equal(keys[keys.length - 1][0], 4, 'ends at t0 + duration');
+    for (let i = 1; i < keys.length; i += 1) {
+      assert.ok(keys[i][0] >= keys[i - 1][0], 'time never runs backwards');
+    }
   });
 })(globalThis);

@@ -51,23 +51,31 @@ const discLayer = document.getElementById('discLayer');
 const statusLine = document.getElementById('statusLine');
 const coordChip = document.getElementById('coordChip');
 const sizeRange = document.getElementById('sizeRange');
+const sizeValue = document.getElementById('sizeValue');
+const viewDock = document.getElementById('viewDock');
 
 /** Slider bounds for player size, and the default: one notch up from the smallest. */
 const SCALE_MIN = 0.6;
 const SCALE_MAX = 2;
 const SCALE_STEP = 0.1;
 const SCALE_DEFAULT = SCALE_MIN + SCALE_STEP;
-const zoomGoalBtn = document.getElementById('zoomGoalBtn');
+const modeSwitch = document.getElementById('modeSwitch');
+const zoomSwitch = document.getElementById('zoomSwitch');
+const modeSegs = Array.from(modeSwitch.querySelectorAll('[data-mode]'));
+const zoomSegs = Array.from(zoomSwitch.querySelectorAll('[data-zoom]'));
 const playBtn = document.getElementById('playBtn');
 const scrub = document.getElementById('scrub');
 const timeLabel = document.getElementById('timeLabel');
 const resetBtn = document.getElementById('resetBtn');
-const buildBtn = document.getElementById('buildBtn');
 const railRows = document.getElementById('railRows');
 const railHead = document.getElementById('railHead');
 const railEnd = document.getElementById('railEnd');
 const orbitGroup = document.getElementById('orbitGroup');
 const orbitButtons = Array.from(orbitGroup.querySelectorAll('[data-orbit]'));
+const defMenu = document.getElementById('defMenu');
+const defMenuTitle = document.getElementById('defMenuTitle');
+const orbitItem = document.getElementById('orbitItem');
+const orbitSubmenu = document.getElementById('orbitSubmenu');
 
 /**
  * What a defended attacker is held *between*. `disc` keeps the defender in the passing
@@ -92,8 +100,12 @@ const state = {
   selected: null,
   /** Player marker scale, a view-only control (never serialized). */
   scale: SCALE_DEFAULT,
-  /** Zoom the pitch to half the viewport width, goal edge pinned to the bottom. View-only. */
-  zoomGoal: false,
+  /**
+   * Zoom the pitch to half the viewport width, goal edge pinned to the bottom. View-only.
+   * On by default: a set is designed around the goal, so the goal is what you want filling
+   * the screen when the file opens. A narrow window simply shows everything it can.
+   */
+  zoomGoal: true,
   /** Which point a defender is orbited around, for the Option-drag gesture. Not serialized. */
   orbit: ORBIT_TARGETS[0],
   /** Where the playhead is, in seconds. The field always shows this instant, not t = 0. */
@@ -255,6 +267,9 @@ function setSelected(id) {
 
 function syncControls() {
   sizeRange.value = String(state.scale);
+  // The slider's own number, in the slider's own units: "1.4x" answers "how big is that?"
+  // without the reader having to drag it to the end and infer the range.
+  sizeValue.textContent = `${state.scale.toFixed(1)}\u00d7`;
   scrub.max = String(state.play.duration);
   scrub.value = String(state.time);
   timeLabel.textContent = `${state.time.toFixed(1)} / ${state.play.duration.toFixed(1)} s`;
@@ -264,22 +279,31 @@ function syncControls() {
   playBtn.setAttribute('aria-label', playWord);
   playBtn.title = playWord;
   playBtn.setAttribute('aria-pressed', String(state.playing));
-  // The label is the action: what the click gets you. The tooltip says what is on screen.
-  zoomGoalBtn.textContent = state.zoomGoal ? 'Zoom full' : 'Zoom on goal';
-  zoomGoalBtn.title = state.zoomGoal ? 'Showing the goal area' : 'Showing the whole field';
-  zoomGoalBtn.dataset.mode = state.zoomGoal ? 'goal' : 'full';
+  // Two-position switches: both halves stay on screen and the pressed one is the state, so
+  // nothing has to be decoded from a word that names the opposite of what is showing.
+  for (const seg of zoomSegs) {
+    const on = (seg.dataset.zoom === 'goal') === state.zoomGoal;
+    seg.setAttribute('aria-pressed', String(on));
+    seg.title = seg.dataset.zoom === 'goal'
+      ? 'Zoom on the goal area'
+      : 'Show the whole field';
+  }
   for (const btn of orbitButtons) {
     btn.setAttribute('aria-pressed', String(btn.dataset.orbit === state.orbit));
   }
-  // Building is a mode, so the button names the action that leaves it, not the mode itself.
+  // Two modes, one switch. Setup is the resting half: the set is frozen and drags position
+  // players at 0.0 s. Build is the other half: drags record tracks instead.
   const building = state.mode === 'build';
-  buildBtn.textContent = building ? 'Stop building' : 'Start building';
-  buildBtn.setAttribute('aria-pressed', String(building));
-  buildBtn.title = building
-    ? 'Recording: right-drag a player to add keyframes'
-    : 'Freeze the set, then draw moves with a right-drag';
+  for (const seg of modeSegs) {
+    const on = (seg.dataset.mode === 'build') === building;
+    seg.setAttribute('aria-pressed', String(on));
+    seg.title = seg.dataset.mode === 'build'
+      ? 'Freeze the set, then draw moves with a right-drag'
+      : 'Choose where everyone starts';
+  }
   board.classList.toggle('is-building', building);
   orbitGroup.dataset.idle = String(!building);
+  closeDefMenu();
   renderRail();
 }
 
@@ -365,6 +389,14 @@ function sizeRail() {
   const tools = document.querySelector('.toolbar').getBoundingClientRect();
   const top = Math.max(52, Math.round(tools.bottom + 8));
   rail.style.top = `${top}px`;
+  // The dock is at the bottom right, and the rail hangs from the top of the same column, so
+  // publish its height for anything that has to clear it (the flash chip) and cap the rail so
+  // a short window scrolls the lanes instead of stacking them on top of the size slider.
+  const dock = viewDock.getBoundingClientRect();
+  document.documentElement.style.setProperty('--dock-h', `${Math.round(dock.height + 8)}px`);
+  const room = Math.round(dock.top - top - 10);
+  rail.style.maxHeight = dock.height ? `${Math.max(140, room)}px` : '';
+  rail.classList.toggle('is-tight', dock.height > 0 && room < rail.scrollHeight);
 }
 
 function barFor(spec, scale) {
@@ -490,14 +522,214 @@ function nearestDefender(e, at) {
  *
  * If the orbit point is too close to stand between the two markers, the pair moves rigidly
  * instead — better a stiff mark than two players drawn on top of each other.
+ *
+ * The floor is the *design's* marking distance, not the live marker size: `scale` is a
+ * view-only slider, and a bigger circle on screen must not rewrite a recorded track. At the
+ * default 0.7 it is exactly one marker diameter — the same 1.4 yd the default set is built on.
  */
+const MARK_GAP = 2 * MARKER.radius * SCALE_DEFAULT; // 1.4 yd
+
+/**
+ * How far the attacker travels while a mark that starts on the wrong side swings onto the
+ * line, in yards. Measured against the drawing rather than the clock, so the same drag always
+ * records the same play however fast it was made.
+ */
+const SWING_YARDS = 2.5;
+
+/** Shortest signed angle from one bearing to another, in radians. */
+function bearingError(from, at, to) {
+  const want = Math.atan2(to[1] - from[1], to[0] - from[0]);
+  const have = Math.atan2(at[1] - from[1], at[0] - from[0]);
+  let d = have - want;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+/**
+ * The orbit point as seen from `from`, turned by `by` radians about it.
+ *
+ * The default set marks goal-side, so a defender told to orbit the *disc* starts on the far
+ * side of its attacker and would otherwise be teleported 2.8 yd straight through him on the
+ * first sample. Turning the aim instead keeps the spacing exact while the mark swings round
+ * onto the line — and when the mark already starts on the line the angle is zero, so the
+ * ordinary case is untouched.
+ */
+function aimTurned(from, target, by) {
+  if (!by) return target;
+  const dx = target[0] - from[0];
+  const dy = target[1] - from[1];
+  const c = Math.cos(by);
+  const s = Math.sin(by);
+  return [from[0] + dx * c - dy * s, from[1] + dx * s + dy * c];
+}
+
 function orbiterAt(oPos, pair) {
-  const floor = 2 * MARKER.radius * state.scale; // two markers exactly touching
+  const floor = MARK_GAP;
   const gap = Math.hypot(pair.offset[0], pair.offset[1]);
-  const between = betweenPoint(oPos, orbitTarget(), gap, floor);
+  let aim = orbitTarget();
+  if (pair.swing) {
+    const u = Math.min(1, Math.max(0, (pair.travel || 0) / SWING_YARDS));
+    aim = aimTurned(oPos, aim, pair.swing.error * (1 - u));
+  }
+  const between = betweenPoint(oPos, aim, gap, floor);
   const pos = between || [oPos[0] + pair.offset[0], oPos[1] + pair.offset[1]];
   return clampToField(layout(), pos, LIMITS.margin);
 }
+
+/* -------------------------------------------------- setup-mode orbit menu */
+
+/**
+ * A right click on a defender in setup mode, and what it is for.
+ *
+ * The set is a pose, so the only placement a drag cannot express is a *relationship*: "stand
+ * the same distance off your attacker, but on the line to the brick". Dragging can move a
+ * marker anywhere; it cannot preserve the spacing it had while swinging it round a point.
+ * That is the whole menu — one question, one answer, and the marker snaps.
+ */
+
+/** A press that travels further than this is a drag, not a click: no menu. */
+const MENU_SLOP_PX = 4;
+
+/** The defender and the screen point a pending right click was made at. */
+let pressMenu = null;
+
+/** The defender the open menu is about. */
+let menuDefender = null;
+
+const ORBIT_LABEL = { disc: 'to the disc', brick: 'to the brick', reverseBrick: 'to the reverse brick' };
+
+/** The attacker a defender is nearest to, which is the one it is marking. */
+function nearestAttacker(pos, at) {
+  let best = null;
+  let bestD = Infinity;
+  for (const a of state.play.entities) {
+    if (a.team !== 'O') continue;
+    const ap = (at && at.get(a.id)) || a.start;
+    const d = Math.hypot(ap[0] - pos[0], ap[1] - pos[1]);
+    if (d < bestD) {
+      bestD = d;
+      best = a;
+    }
+  }
+  return best;
+}
+
+/**
+ * Where the orbit menu puts a defender: the same distance off its attacker, on the line.
+ * The disc is the point it is *drawn* at (tangent to the holder's rim), which is the same
+ * point the drag orbit aims at — so the two gestures agree.
+ */
+function orbitAim(key, drawn) {
+  const l = layout();
+  if (key === 'brick') return l.brick;
+  if (key === 'reverseBrick') return l.reverseBrick;
+  return drawn.disc;
+}
+
+/**
+ * Swing a defender onto the line from its nearest attacker to a chosen point, keeping the
+ * distance it already stood at. This is the setup-time twin of the Option-drag orbit: same
+ * geometry, applied once, to a pose rather than a path.
+ */
+function orbitSnap(id, key) {
+  const e = byId(id);
+  if (!e || e.team !== 'D') return false;
+  const drawn = drawnPose();
+  const pos = drawn.at.get(id) || e.start;
+  const mate = nearestAttacker(pos, drawn.at);
+  if (!mate) {
+    flash('No attacker to orbit around yet');
+    return false;
+  }
+  const oPos = drawn.at.get(mate.id) || mate.start;
+  const aim = orbitAim(key, drawn);
+  const gap = Math.hypot(pos[0] - oPos[0], pos[1] - oPos[1]);
+  // Between the two, never past the midpoint, and never inside the marking distance — the
+  // same rule the drag orbit uses. A point that is too close to stand between (a disc in its
+  // own attacker's hands is the common case) is refused rather than answered by drawing two
+  // markers on top of each other.
+  const landing = betweenPoint(oPos, aim, gap, MARK_GAP);
+  if (!landing) {
+    flash(
+      key === 'disc' && drawn.holder === mate.id
+        ? `The disc is in ${label(mate.id)}'s hands — no room to stand between them`
+        : `${label(mate.id)} is too close to the ${ORBIT_LABEL[key].replace('to the ', '')} to stand between`,
+    );
+    return false;
+  }
+  const to = clampToField(layout(), landing, LIMITS.margin);
+  shiftPlayer(e, to);
+  faceToward(e, oPos);
+  renderEntities();
+  markSelection();
+  renderRail();
+  const off = Math.hypot(e.start[0] - oPos[0], e.start[1] - oPos[1]);
+  flash(`${label(id)} orbited ${ORBIT_LABEL[key]} — ${off.toFixed(1)} yd off ${label(mate.id)}`);
+  return true;
+}
+
+/** Roughly how tall the second level is: three items, their padding and the border. */
+const SUBMENU_H = 136;
+
+/** Put the menu at the click, inside the viewport, with both levels facing inward. */
+function placeMenu(clientX, clientY) {
+  defMenu.hidden = false;
+  defMenu.classList.remove('is-flipped', 'is-low');
+  const box = defMenu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.min(Math.max(pad, clientX), Math.max(pad, window.innerWidth - box.width - pad));
+  const top = Math.min(Math.max(pad, clientY), Math.max(pad, window.innerHeight - box.height - pad));
+  defMenu.style.left = `${Math.round(left)}px`;
+  defMenu.style.top = `${Math.round(top)}px`;
+  // The list opens to the right and downward, so each level flips near the edge it would
+  // otherwise fall off: sideways first, then upward.
+  if (left + box.width + 160 > window.innerWidth) defMenu.classList.add('is-flipped');
+  if (top + 40 + SUBMENU_H > window.innerHeight) defMenu.classList.add('is-low');
+}
+
+function openDefMenu() {
+  if (!pressMenu) return;
+  const { id, x, y } = pressMenu;
+  pressMenu = null;
+  const e = byId(id);
+  if (!e || e.team !== 'D') return;
+  menuDefender = id;
+  const mate = nearestAttacker(e.start, null);
+  defMenuTitle.textContent = mate ? `${label(id)} marking ${label(mate.id)}` : label(id);
+  orbitItem.setAttribute('aria-expanded', 'false');
+  placeMenu(x, y);
+  // The menu is opened by a click, so it may point at its subject.
+  setSelected(id);
+}
+
+function closeDefMenu() {
+  if (defMenu.hidden) return;
+  defMenu.hidden = true;
+  orbitItem.setAttribute('aria-expanded', 'false');
+}
+
+orbitItem.addEventListener('click', () => {
+  const open = orbitItem.getAttribute('aria-expanded') === 'true';
+  orbitItem.setAttribute('aria-expanded', String(!open));
+});
+
+orbitSubmenu.addEventListener('click', (evt) => {
+  const btn = evt.target.closest('[data-orbit-dir]');
+  if (!btn) return;
+  const id = menuDefender;
+  closeDefMenu();
+  if (id) orbitSnap(id, btn.dataset.orbitDir);
+});
+
+// Anywhere else: the menu was a question, and the answer was no.
+document.addEventListener('pointerdown', (evt) => {
+  if (defMenu.hidden) return;
+  if (defMenu.contains(evt.target)) return;
+  closeDefMenu();
+});
+
+window.addEventListener('resize', closeDefMenu);
 
 /** Move the playhead: the field redraws at that instant. */
 function setTime(t) {
@@ -627,6 +859,7 @@ function isMoveGesture(evt) {
  *   build  a plain left press only selects; a move gesture records a path
  */
 function pressAt(clientX, clientY, slopYd, move, pairUp) {
+  pressMenu = null;
   const p = toField({ clientX, clientY });
   if (!p) return false;
   const id = pickAt(p, slopYd);
@@ -668,6 +901,10 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
         id: mate.id,
         offset: [r2(mp[0] - cur[0]), r2(mp[1] - cur[1])],
         samples: [mp.slice()],
+        // Where the mark starts relative to the line it is about to hold, and how far the
+        // attacker has carried it so far.
+        swing: { error: bearingError(cur, mp, orbitTarget()) },
+        travel: 0,
       };
     }
     lastMove.x = NaN;
@@ -676,9 +913,17 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
     return true;
   }
 
-  // Place mode. The right button is inert here on purpose: the set is frozen, and
-  // freezing it is the whole point of the left button still working.
-  if (move) return false;
+  // Place mode. The right button moves nothing here on purpose: the set is frozen, and
+  // freezing it is the whole point of the left button still working. A right *click* on a
+  // defender is not a drag though — it is the orbit menu, so the press is remembered and
+  // the release opens the menu only if the pointer never travelled.
+  if (move) {
+    const e = byId(id);
+    if (e && e.team === 'D' && !pairUp && state.time === 0) {
+      pressMenu = { id, x: clientX, y: clientY };
+    }
+    return false;
+  }
   // Placing players is a t = 0 act. With the playhead anywhere else, a press selects
   // (so the timeline can show its keyframes) but does not move anything.
   if (state.time > 0) {
@@ -720,7 +965,15 @@ function shiftPlayer(e, target) {
   const dy = fit(target[1] - e.start[1], y0 + m - minY, y1 - m - maxY);
   e.start = [r2(e.start[0] + dx), r2(e.start[1] + dy)];
   if (dx || dy) {
-    e.waypoints = e.waypoints.map((k) => [k[0], r2(k[1] + dx), r2(k[2] + dy)]);
+    // Slide every key, and keep each key's columns: the fourth element is the gesture that
+    // owns the key, so rebuilding the tuple would detach the track from its bar in the
+    // timeline — a moving player would quietly lose their animation identity.
+    e.waypoints = e.waypoints.map((k) => {
+      const next = k.slice();
+      next[1] = r2(k[1] + dx);
+      next[2] = r2(k[2] + dy);
+      return next;
+    });
   }
   return e.start;
 }
@@ -750,6 +1003,10 @@ function moveTo(clientX, clientY) {
     if (drag.pair) {
       const mate = byId(drag.pair.id);
       if (mate) {
+        const prev = drag.record.samples[drag.record.samples.length - 2];
+        if (prev) {
+          drag.pair.travel = (drag.pair.travel || 0) + Math.hypot(target[0] - prev[0], target[1] - prev[1]);
+        }
         const mp = orbiterAt(target, drag.pair);
         drag.pair.samples.push(mp);
         const mg = entityLayer.querySelector(`[data-id="${cssId(mate.id)}"]`);
@@ -797,6 +1054,7 @@ board.addEventListener('pointerdown', (evt) => {
 
 board.addEventListener('pointermove', (evt) => {
   if (moveTo(evt.clientX, evt.clientY)) evt.preventDefault();
+  noteMenuTravel(evt.clientX, evt.clientY);
 });
 
 // Some engines are stingy with pointermove while a non-primary button is held: the mouse
@@ -809,11 +1067,22 @@ board.addEventListener('mousedown', (evt) => {
 
 window.addEventListener('mousemove', (evt) => {
   if (drag) moveTo(evt.clientX, evt.clientY);
+  noteMenuTravel(evt.clientX, evt.clientY);
 });
 
 window.addEventListener('mouseup', () => {
   if (drag) endDrag({ pointerId: -1 });
+  else openDefMenu();
 });
+
+/**
+ * A press that travels is a drag, and in setup mode a right-drag does nothing at all — so
+ * the pending menu is dropped rather than opened under the pointer.
+ */
+function noteMenuTravel(clientX, clientY) {
+  if (!pressMenu) return;
+  if (Math.hypot(clientX - pressMenu.x, clientY - pressMenu.y) > MENU_SLOP_PX) pressMenu = null;
+}
 
 // Dragging an <svg> child can start the browser's own image drag and steal the gesture.
 ['dragstart', 'selectstart'].forEach((type) => {
@@ -870,6 +1139,9 @@ function commitRecord(finished) {
   const tracks = [{ id: finished.id, samples: rec.samples }];
   if (finished.pair) tracks.push({ id: finished.pair.id, samples: finished.pair.samples });
 
+  // One gesture, one clock: the pair's defender must be timed by how far the *attacker* has
+  // travelled, not by its own shorter arc, or the two tracks drift apart as they play.
+  const clock = G.path.progress(rec.samples);
   const group = nextGroup(state.play);
   let added = 0;
   let replaced = 0;
@@ -879,7 +1151,8 @@ function commitRecord(finished) {
     const kept = e.waypoints.filter((k) => k[0] < t0 - 1e-9 || k[0] > t1 + 1e-9);
     replaced += e.waypoints.length - kept.length;
     const room = Math.max(2, LIMITS.waypoints - kept.length);
-    const keys = trackKeys(track.samples, t0, duration, room);
+    const share = track.samples.length === clock.length ? clock : null;
+    const keys = trackKeys(track.samples, t0, duration, room, share);
     if (keys.length < 2) continue;
     // The first key carries the id of the gesture, so the rail can read the play back out
     // of the keyframes instead of keeping a second list that could drift.
@@ -945,7 +1218,10 @@ window.addEventListener(
   true,
 );
 
-board.addEventListener('pointerup', endDrag);
+board.addEventListener('pointerup', (evt) => {
+  if (!drag) openDefMenu();
+  else endDrag(evt);
+});
 board.addEventListener('pointercancel', endDrag);
 board.addEventListener('lostpointercapture', () => {
   if (drag) endDrag({ pointerId: -1 });
@@ -1009,6 +1285,12 @@ document.addEventListener('keydown', (evt) => {
   const t = evt.target;
   if (t instanceof HTMLElement && /^(input|select|textarea|button)$/i.test(t.tagName)) return;
   if (evt.key === 'Escape') {
+    // The menu is the innermost thing on screen, so it gets the key first: one Escape
+    // closes the menu, the next drops the selection.
+    if (!defMenu.hidden) {
+      closeDefMenu();
+      return;
+    }
     if (document.activeElement instanceof SVGElement) document.activeElement.blur();
     setSelected(null);
     return;
@@ -1023,7 +1305,7 @@ document.addEventListener('keydown', (evt) => {
 
 function nudge(id, dx, dy) {
   if (state.mode === 'build') {
-    flash('Stop building to nudge players');
+    flash('Switch to Setup play to nudge players');
     return;
   }
   if (id === 'disc') {
@@ -1057,6 +1339,7 @@ entityLayer.addEventListener('keydown', (evt) => {
 sizeRange.addEventListener('input', () => {
   const v = Number(sizeRange.value);
   state.scale = Number.isFinite(v) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, v)) : SCALE_DEFAULT;
+  sizeValue.textContent = `${state.scale.toFixed(1)}\u00d7`;
   renderEntities();
 });
 playBtn.addEventListener('click', () => {
@@ -1072,8 +1355,12 @@ scrub.addEventListener('input', () => {
   setTime(t);
 });
 
-zoomGoalBtn.addEventListener('click', () => {
-  state.zoomGoal = !state.zoomGoal;
+zoomSwitch.addEventListener('click', (evt) => {
+  const seg = evt.target.closest('[data-zoom]');
+  if (!seg) return;
+  const want = seg.dataset.zoom === 'goal';
+  if (want === state.zoomGoal) return;
+  state.zoomGoal = want;
   // The field first: the rail measures the pitch to decide its own width, so it has to be
   // looking at the box the new crop produced, not the old one.
   renderField();
@@ -1106,16 +1393,20 @@ railRows.addEventListener('click', (evt) => {
   if (row) setSelected(row.dataset.id === 'disc' ? null : row.dataset.id);
 });
 
-buildBtn.addEventListener('click', () => {
-  if (state.mode === 'build') {
-    state.mode = 'place';
-    stopPlaying();
+modeSwitch.addEventListener('click', (evt) => {
+  const seg = evt.target.closest('[data-mode]');
+  if (!seg) return;
+  const want = seg.dataset.mode === 'build' ? 'build' : 'place';
+  if (want === state.mode) return;
+  state.mode = want;
+  stopPlaying();
+  if (want === 'build') {
+    flash(`Building: right-drag a player to record from ${state.time.toFixed(1)} s`);
+  } else {
+    // Leaving build mode rewinds: setup is a t = 0 act, so the pose you are about to drag is
+    // the pose the play starts from.
     setTime(0);
     flash('Placing: drag to position players at 0.0 s');
-  } else {
-    state.mode = 'build';
-    stopPlaying();
-    flash(`Building: right-drag a player to record from ${state.time.toFixed(1)} s`);
   }
   syncControls();
   updateStatus();

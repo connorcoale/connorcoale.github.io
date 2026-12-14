@@ -85,7 +85,10 @@ buffer (coalesced events, grab offset removed, clamped to the field), and on rel
   (`LIMITS.waypoints`), and always by arc length so the shape is kept.
 - **time** — each segment gets a share of the duration equal to its share of the length, at
   2 decimals. Times are therefore *not* the wall clock of the drag: a pause while drawing
-  does not become a pause in the play.
+  does not become a pause in the play. A gesture that moves two objects (an attacker and
+  its marking defender) times *both* tracks from the attacker's clock — one sample index,
+  one instant — so the pair keeps the relationship it was drawn with; timed independently
+  from their own lengths, the two tracks drift apart as they play.
 - **duration** — the time spent drawing, clamped to 0.4–3 s, extendable later from the rail.
 
 Keys already inside the new window are replaced, and a track that ends past `duration`
@@ -111,6 +114,10 @@ that key until the next stamped key (or its last key), so it is written once per
 - The timeline's width, its provisional (hatched) bar while a gesture is being drawn, and
   the playhead are all editor state. None of them is written, and none of them can disagree
   with the file on load: the bars are re-derived from the keys every time.
+- The right-click orbit menu writes nothing of its own: choosing *Disc* / *Brick* /
+  *Reverse brick* produces one `start` (and, for a keyframed player, a shifted set of keys)
+  and a `facing`, exactly as dragging would. The menu is a way to place, not a property of
+  the play, so there is no "orbit target" field in the file.
 
 ## How markers are drawn and grabbed
 

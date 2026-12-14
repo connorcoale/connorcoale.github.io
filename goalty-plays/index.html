@@ -15,22 +15,21 @@
     <div class="app">
       <!-- No title bar, no footer: the field is the page. Controls float over empty
            space so nothing eats into the board's zoom.
-           The rosters are fixed at four per side, so there is nothing to add or delete —
-           only the view controls live here: player size and the zoom-on-goal crop. -->
-      <div class="toolbar" role="group" aria-label="View options">
-        <button id="buildBtn" type="button" class="btn" aria-pressed="false">Start building</button>
-        <label class="size">
-          <span class="sr">Player size</span>
-          <input
-            id="sizeRange"
-            type="range"
-            min="0.6"
-            max="2"
-            step="0.1"
-            value="0.7"
-            aria-label="Player size"
-          />
-        </label>
+           The rosters are fixed at four per side, so there is nothing to add or delete:
+           this bar is the *mode* (setup/build), the orbit point, and Reset. The controls that
+           only change how the drawing looks sit in their own dock at the bottom right. -->
+      <div class="toolbar" role="group" aria-label="Play controls">
+        <!-- A two-way switch, both sides always on screen: the mode you are in is filled and
+             the one you are not is still readable, so the choice is never hidden behind the
+             word for its opposite. -->
+        <div class="switch" id="modeSwitch" role="group" aria-label="Play mode">
+          <button type="button" class="seg" data-mode="place" aria-pressed="true">
+            Setup play
+          </button>
+          <button type="button" class="seg" data-mode="build" aria-pressed="false">
+            Build play
+          </button>
+        </div>
         <div class="orbit" id="orbitGroup" role="group" aria-label="Defender orbits">
           <span class="orbit-label" aria-hidden="true">Defenders orbit:</span>
           <button type="button" class="btn ghost" data-orbit="disc" aria-pressed="true">
@@ -43,10 +42,75 @@
             Reverse brick
           </button>
         </div>
-        <button id="zoomGoalBtn" type="button" class="btn ghost" data-mode="full">
-          Zoom on goal
-        </button>
         <button id="resetBtn" type="button" class="btn ghost">Reset</button>
+      </div>
+
+      <!--
+        View dock: the two controls that change how the drawing *looks* rather than what the
+        play *is*. It lives at the bottom right, out of the way of the toolbar (mode, orbit,
+        reset), and every control in it is labelled in words, because a bare slider gives no
+        clue whether it resizes the players, the pitch or the panel.
+      -->
+      <div class="dock" id="viewDock" role="group" aria-label="View">
+        <div class="switch" id="zoomSwitch" role="group" aria-label="Field framing">
+          <button type="button" class="seg" data-zoom="full" aria-pressed="false">
+            Full pitch
+          </button>
+          <button type="button" class="seg" data-zoom="goal" aria-pressed="true">
+            On goal
+          </button>
+        </div>
+        <div class="dock-size">
+          <div class="dock-row">
+            <label class="dock-label" for="sizeRange">Player size</label>
+            <output class="dock-value" id="sizeValue" for="sizeRange">0.7&times;</output>
+          </div>
+          <input
+            id="sizeRange"
+            type="range"
+            min="0.6"
+            max="2"
+            step="0.1"
+            value="0.7"
+            aria-describedby="sizeNote"
+          />
+          <p class="dock-note" id="sizeNote">
+            Only changes how big the markers are drawn — never the play.
+          </p>
+        </div>
+      </div>
+
+      <!--
+        Setup-mode shortcut. A right-drag in setup does nothing at all — the set is frozen —
+        but a right *click* on a defender is a placement, and this is the one placement a
+        drag cannot express: swing the marker onto the line to a point without changing how
+        far off its attacker it stands. Hovering "Orbit" opens the list of points.
+      -->
+      <div class="menu" id="defMenu" role="menu" aria-label="Defender" hidden>
+        <p class="menu-title" id="defMenuTitle">Defender</p>
+        <div class="menu-group">
+          <button
+            type="button"
+            class="menu-item has-sub"
+            id="orbitItem"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-controls="orbitSubmenu"
+          >
+            Orbit<span class="menu-arrow" aria-hidden="true">▸</span>
+          </button>
+          <div class="submenu" id="orbitSubmenu" role="menu" aria-label="Orbit onto">
+            <button type="button" class="menu-item" role="menuitem" data-orbit-dir="disc">
+              Disc
+            </button>
+            <button type="button" class="menu-item" role="menuitem" data-orbit-dir="brick">
+              Brick
+            </button>
+            <button type="button" class="menu-item" role="menuitem" data-orbit-dir="reverseBrick">
+              Reverse brick
+            </button>
+          </div>
+        </div>
       </div>
 
       <!--

@@ -189,9 +189,17 @@ function num(v, fallback) {
  *
  * Never lands past the midpoint of the two, so the defender stays strictly between them
  * however far the attacker is dragged, and returns `null` when the two are so close that
- * there is no room to stand at a decent distance (the caller keeps the pair rigid
- * instead of stacking the markers).
+ * there is no room to stand at a decent distance (the caller keeps the pair rigid instead
+ * of stacking the markers).
+ *
+ * The `minGap` comparison carries a 0.02 yd slack because every distance here is measured
+ * between coordinates stored at 2 decimal places: a pair the file says stands 1.4 yd apart
+ * measures 1.3932, and a strict floor of 1.4 would reject it. That is not a detail — the
+ * default set stands its defenders at exactly 1.4, so a strict floor refused every pair in
+ * every play and the orbit gesture quietly degenerated into a rigid translate.
  */
+const ROUND_SLACK = 0.02;
+
 function betweenPoint(from, to, gap, minGap = 0) {
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
@@ -199,7 +207,7 @@ function betweenPoint(from, to, gap, minGap = 0) {
   if (!(dist > 0)) return null;
   const room = dist / 2;
   const k = Math.min(Number.isFinite(gap) ? Math.abs(gap) : room, room);
-  if (k < Math.max(0, minGap)) return null;
+  if (k < Math.max(0, minGap) - ROUND_SLACK) return null;
   return [round(from[0] + (dx / dist) * k), round(from[1] + (dy / dist) * k)];
 }
 
@@ -235,6 +243,7 @@ function round(v) {
     getLayout,
     layoutForField,
     fieldRef,
+    ROUND_SLACK,
     betweenPoint,
     clampToField,
     isInsideField,

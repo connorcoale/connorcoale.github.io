@@ -86,7 +86,9 @@ body {
 }
 
 .rail-transport .time {
-  font-size: 0.7rem;
+  /* 2x: the clock is read at a glance while talking over the diagram, so it gets the same
+     weight as the labels it is read against. */
+  font-size: 1.4rem;
   font-variant-numeric: tabular-nums;
   color: #374151;
   white-space: nowrap;
@@ -240,30 +242,61 @@ body {
   background: transparent;
 }
 
-/* Zoom toggle. The label names the view the click gives you — "Zoom on goal" while the whole
-   pitch is showing, "Zoom full" while the crop is on — so the button always reads as an
-   action. The two views still differ in ink: dark grey for the whole pitch, light grey while
-   the crop is on. The minimum width stops the toolbar shuffling as the label changes. */
-#zoomGoalBtn {
-  min-width: 9.4rem;
+/* Two-way switches: the mode (setup/build) and the view (full pitch/goal). Both sides are
+   always drawn, because the whole point of a two-position switch is that you can see where
+   the other position is — hiding one half behind a word for its opposite makes the reader
+   decode which state they are in. The filled half is lightseagreen, the one you are not in
+   keeps a wash of the same mint, so the pair reads as one object with a thumb in it rather
+   than as two unrelated buttons. A fixed total width keeps the toolbar from shuffling. */
+.switch {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0.12rem;
+  padding: 0.14rem;
+  border-radius: 0.6rem;
+  border: 1px solid #a8c9b7;
+  background: #eafaf3;
+}
+
+.seg {
+  font: inherit;
+  font-size: 1.12rem;
+  line-height: 1.1;
+  padding: 0.3rem 0.5rem;
+  /* Equal halves: the switch is one object with a thumb, so the two sides are the same size
+     and the fill can move between them without the toolbar twitching. */
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 0.42rem;
+  border: 1px solid transparent;
+  background: rgba(194, 229, 211, 0.55);
+  color: #33544a;
+  cursor: pointer;
   text-align: center;
-  background: #4a5568;
-  border-color: #384152;
-  color: #f8fafc;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
 }
 
-#zoomGoalBtn:hover:not(:disabled) {
-  border-color: #f8fafc;
-}
-
-#zoomGoalBtn[data-mode='goal'] {
-  background: #d8dfe7;
-  border-color: #9aa5b4;
+.seg:hover:not([aria-pressed='true']) {
+  background: var(--mint);
   color: var(--ink);
 }
 
-#zoomGoalBtn[data-mode='goal']:hover:not(:disabled) {
-  border-color: #4a5568;
+.seg[aria-pressed='true'] {
+  background: var(--teal);
+  border-color: #17948d;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Wide enough for the widest label in each pair, so neither side ever clips or reflows. */
+#modeSwitch {
+  min-width: 13.2rem;
+}
+
+#zoomSwitch {
+  min-width: 11.7rem;
 }
 
 .dot {
@@ -286,8 +319,11 @@ body {
    transparent around the panel so the pitch behind it still works. Fixed height: nine
    lanes are always there, whether or not anything has been recorded in them yet. */
 .rail {
-  --label: 2.6rem;
-  --row: 1.02rem;
+  /* Wide enough for the doubled lane names (dot + "Disc") without clipping them. */
+  --label: 4.1rem;
+  /* Nine lanes at 2.5x their original depth (0.82rem -> 2.05rem of trough): a bar is now
+     tall enough to read at a glance and to grab, which is what a track is for. */
+  --row: 2.25rem;
   --thumb: 0.62rem;
   position: absolute;
   top: 3.6rem;
@@ -319,7 +355,7 @@ body {
   grid-template-columns: var(--label) 1fr 1fr;
   gap: 0.2rem;
   margin-bottom: -0.1rem;
-  font-size: 0.56rem;
+  font-size: 1.12rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   color: #7c8b86;
@@ -357,7 +393,7 @@ body {
   display: flex;
   align-items: center;
   gap: 0.2rem;
-  font-size: 0.62rem;
+  font-size: 1.24rem;
   font-weight: 700;
   letter-spacing: 0.01em;
   color: #334155;
@@ -455,20 +491,9 @@ body {
   pointer-events: none;
 }
 
-/* Build mode. The button names the action that leaves the mode ("Stop building"), and the
-   pressed state is the mode indicator: teal fill, dark ink for contrast. The orbit picker
-   only has a job while building (that is when a pair is recorded), so it fades out of the
-   way otherwise instead of pretending to do something. */
-#buildBtn {
-  margin-left: 0.1rem;
-}
-
-#buildBtn[aria-pressed='true'] {
-  background: var(--teal);
-  border-color: #17948d;
-  color: #0f172a;
-}
-
+/* The orbit picker only has a job while building (that is when a pair is recorded), so it
+   fades out of the way otherwise instead of pretending to do something — in placing mode the
+   right-click menu asks the same question, once. */
 .toolbar .orbit[data-idle='true'] {
   opacity: 0.5;
 }
@@ -500,15 +525,16 @@ body {
 
 .orbit-label {
   font-size: 1.08rem;
-  color: #374151;
+  font-weight: 600;
+  color: #0f172a;
   padding: 0 0.12rem 0 0.2rem;
   white-space: nowrap;
 }
 
 .orbit .btn {
   background: #fff;
-  border: 1px solid #a8c9b7;
-  color: #1f2937;
+  border: 1px solid #8cbba6;
+  color: #0f172a;
   padding: 0.28rem 0.42rem;
   font-size: 1.14rem;
 }
@@ -529,16 +555,170 @@ body {
   border-color: #384152;
 }
 
-.size {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
+/* Setup-mode right-click menu. Small on purpose: it is one question ("orbit where?"),
+   asked of one player, and it closes as soon as it is answered. The second level opens on
+   hover — the pointer never has to aim at a small target twice — and overlaps the first
+   level by a hair so crossing the gap cannot close it. */
+.menu {
+  position: fixed;
+  z-index: 6;
+  min-width: 8.4rem;
+  padding: 0.3rem;
+  display: grid;
+  gap: 0.1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #8cbba6;
+  background: #fff;
+  box-shadow: 0 14px 30px rgba(20, 52, 43, 0.24);
+  font-size: 1.06rem;
 }
 
-.size input[type='range'] {
-  width: 5rem;
+.menu[hidden] {
+  display: none;
+}
+
+.menu-title {
+  margin: 0;
+  padding: 0.12rem 0.4rem 0.22rem;
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.34rem 0.44rem;
+  border: 0;
+  border-radius: 0.34rem;
+  background: none;
+  color: #0f172a;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: #eefaf4;
+  outline: none;
+}
+
+.menu-item:focus-visible {
+  box-shadow: inset 0 0 0 2px #17948d;
+}
+
+.menu-arrow {
+  font-size: 0.78em;
+  color: #17948d;
+}
+
+.menu-group {
+  position: relative;
+}
+
+.submenu {
+  position: absolute;
+  top: -0.3rem;
+  left: calc(100% - 0.15rem);
+  display: none;
+  min-width: 8.6rem;
+  padding: 0.3rem;
+  gap: 0.1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #8cbba6;
+  background: #fff;
+  box-shadow: 0 14px 30px rgba(20, 52, 43, 0.24);
+}
+
+.menu.is-flipped .submenu {
+  left: auto;
+  right: calc(100% - 0.15rem);
+}
+
+/* Opened from low on the field, the second level grows upward instead of off-screen. */
+.menu.is-low .submenu {
+  top: auto;
+  bottom: -0.3rem;
+}
+
+.menu-group:hover .submenu,
+.menu-group:focus-within .submenu,
+.has-sub[aria-expanded='true'] + .submenu {
+  display: grid;
+}
+
+/* ------------------------------------------------------------- view dock */
+
+/* Bottom right, below the timeline: the controls that change how the drawing looks rather
+   than what the play is. Everything in it is named in words — a bare slider could be the
+   players, the pitch or the panel, and the reader should not have to drag it to find out. */
+.dock {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 3;
+  width: 13rem;
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.42rem 0.46rem 0.5rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(168, 201, 183, 0.75);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 8px 22px rgba(20, 52, 43, 0.12);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.dock .switch {
+  width: 100%;
+}
+
+.dock-size {
+  display: grid;
+  gap: 0.16rem;
+  padding-top: 0.34rem;
+  border-top: 1px solid rgba(168, 201, 183, 0.55);
+}
+
+.dock-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.3rem;
+}
+
+.dock-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.dock-value {
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* A slider that fills the dock: the thumb travels the full width of the panel, so the
+   smallest and largest sizes are a finger apart rather than a centimetre. */
+.dock input[type='range'] {
+  width: 100%;
+  margin: 0.1rem 0 0;
   accent-color: var(--teal);
   cursor: pointer;
+}
+
+.dock-note {
+  margin: 0.1rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.25;
+  color: #55705f;
 }
 
 /* ------------------------------------------------------------------- field */
@@ -583,7 +763,9 @@ body {
 .hint {
   position: absolute;
   right: 0.9rem;
-  bottom: 0.85rem;
+  /* The dock is measured at runtime and published as --dock-h, so the chip clears it at any
+     wrap count instead of clearing a guess. */
+  bottom: calc(var(--dock-h, 0px) + 0.9rem);
   z-index: 2;
   margin: 0;
   padding: 0.15rem 0.45rem;
@@ -820,17 +1002,50 @@ body {
     padding: 0.3rem 0.42rem;
   }
 
+  .seg {
+    font-size: 1.02rem;
+    min-width: 3.6rem;
+    padding: 0.26rem 0.34rem;
+  }
+
+  .dock {
+    width: 11.8rem;
+    right: 0.3rem;
+    bottom: 0.4rem;
+    gap: 0.3rem;
+    padding: 0.34rem 0.34rem 0.4rem;
+  }
+
+  /* Here the label and the note both wrap, so the type comes down a notch rather than
+     pushing the panel wider than the timeline above it. */
+  .dock-label {
+    font-size: 0.8rem;
+  }
+
+  .dock-note {
+    font-size: 0.68rem;
+  }
+
+  #modeSwitch {
+    min-width: 11.4rem;
+  }
+
+  #zoomSwitch {
+    min-width: 10.2rem;
+  }
+
   .hint {
     right: 0.5rem;
-    bottom: 0.5rem;
+    /* bottom stays measured: the dock is here too, and the chip has to clear it. */
   }
 
   /* The toolbar takes more rows here, so the timeline starts below it. It gets narrower
      but keeps every lane: the bars are the point, and a hidden lane is a lie about the
      play. The transport inside shrinks with it. */
   .rail {
-    --label: 2.05rem;
-    --row: 0.92rem;
+    /* The lane names are doubled too, so the name column grows with them. */
+    --label: 2.95rem;
+    --row: 2rem;
     top: 5.3rem;
     right: 0.3rem;
     width: 10.4rem;
@@ -843,7 +1058,7 @@ body {
   }
 
   .rail-transport .time {
-    font-size: 0.62rem;
+    font-size: 1.24rem;
   }
 
   #playBtn {
@@ -852,6 +1067,6 @@ body {
   }
 
   .track-name {
-    font-size: 0.56rem;
+    font-size: 1.12rem;
   }
 }

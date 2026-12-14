@@ -117,7 +117,7 @@ test('poseAt reads the timeline: hold, interpolate, hold', () => {
   assert.deepEqual(at(999), [12, 13], 'a time past the end is clamped to the end');
 
   // the same t gives every player a position, and the others have not moved
-  assert.deepEqual(at(3, 'o2'), [30.67, 17]);
+  assert.deepEqual(at(3, 'o2'), [33, 18]);
   // the disc rides its holder, at the holder's centre
   const held = poseAt(play, 1);
   assert.equal(held.disc.holder, 'o1');
@@ -140,13 +140,13 @@ test('poseAt switches the disc between a flight path and a holder', () => {
   };
   assert.deepEqual(disc(0), [null, 10, 13], 'loose at the throw');
   assert.deepEqual(disc(1), [null, 15, 13], 'mid-flight');
-  assert.deepEqual(disc(2), ['o2', 30.67, 17], 'caught: back on a rim');
-  assert.deepEqual(disc(2.5), ['o2', 30.67, 17], 'still held afterwards');
+  assert.deepEqual(disc(2), ['o2', 33, 18], 'caught: back on a rim');
+  assert.deepEqual(disc(2.5), ['o2', 33, 18], 'still held afterwards');
 
   // a throw that is caught and thrown again
   play.disc.states = [[0, 'o3'], [1, null], [3, 'o1']];
   play.disc.flight = [[1, 30.67, 9], [3, 27.67, 13]];
-  assert.deepEqual(disc(0.5), ['o3', 30.67, 9], 'held by o3 first');
+  assert.deepEqual(disc(0.5), ['o3', 35, 8], 'held by o3 first');
   assert.deepEqual(disc(2), [null, 29.17, 11], 'in the air between them');
   assert.deepEqual(disc(3), ['o1', 27.67, 13], 'caught by o1');
 });
@@ -159,6 +159,15 @@ test('betweenPoint stands between two points and never past the middle', () => {
   assert.equal(betweenPoint([5, 5], [5, 5], 1.4), null, 'coincident points have no between');
   assert.equal(betweenPoint([0, 0], [1, 0], 2, 1.4), null, 'no room at a sane spacing');
   assert.deepEqual(betweenPoint([0, 0], [6, 0], 2, 1.4), [2, 0], 'room to spare is used');
+  // The floor is compared at the precision the file can express. The default set stands its
+  // defenders at exactly 1.4 yd, and storing that at 2 dp measures 1.3932 — a strict floor
+  // rejected every pair in every play, so the orbit gesture degenerated into a rigid
+  // translate and all three orbit targets produced identical tracks.
+  assert.deepEqual(betweenPoint([0, 0], [6, 0], 1.3932, 1.4), [1.39, 0], 'a rounded pair keeps its spacing');
+  assert.equal(betweenPoint([0, 0], [6, 0], 1.3, 1.4), null, 'a genuinely tight pair goes rigid');
+  assert.deepEqual(betweenPoint([0, 0], [3, 0], 1.9, 1.4), [1.5, 0], 'the midpoint still wins');
+  assert.deepEqual(betweenPoint([0, 0], [2.6, 0], 1.3, 1.3), [1.3, 0], 'exactly the midpoint still stands');
+  assert.equal(betweenPoint([0, 0], [2.4, 0], 1.3, 1.3), null, 'floor past the midpoint is impossible');
   // a defender placed this way touches but never overlaps its attacker, at any distance
   for (const d of [0.1, 1, 3, 7, 40]) {
     const p = betweenPoint([0, 0], [d, 0], 1.4, 1.4);
@@ -173,20 +182,33 @@ test('a fresh play starts 4v4 in a goal-area set', () => {
   const cy = layout.width / 2;
   const [leftPole, rightPole] = [16, 10]; // screen-side poles: the goal is drawn at the bottom
   assert.deepEqual(start('o1'), [27.67, cy], 'o1: 5 yd north of the brick');
-  assert.deepEqual(start('o2'), [30.67, leftPole + 1], 'o2: 2 yd north of the brick, 1 yd left of the left pole');
-  assert.deepEqual(start('o3'), [30.67, rightPole - 1], 'o3: 2 yd north of the brick, 1 yd right of the right pole');
+  assert.deepEqual(start('o2'), [33, leftPole + 2], 'o2: 2 yd left of the left pole, 1 yd up');
+  assert.deepEqual(start('o3'), [35, rightPole - 2], 'o3: 2 yd right of the right pole, 1 yd down');
   assert.deepEqual(start('o4'), [41, cy], 'o4: 1 yd south of the reverse brick');
   assert.deepEqual(layout.brick, [32.666666666666664, cy]);
   assert.deepEqual(layout.reverseBrick, [40, cy]);
-  // every defender touches their attacker and stands on the goal side of them
+  // every defender touches their attacker and stands on the side of them they are marking
+  const nearer = (a, b, target) => Math.hypot(a[0] - target[0], a[1] - target[1]) <
+    Math.hypot(b[0] - target[0], b[1] - target[1]);
   for (const n of [1, 2, 3, 4]) {
     const o = start(`o${n}`);
     const d = start(`d${n}`);
     const gap = Math.hypot(d[0] - o[0], d[1] - o[1]);
     assert.ok(Math.abs(gap - 1.4) < 0.02, `d${n} is tangent to o${n} (${gap.toFixed(2)} yd)`);
-    const toBrick = (p) => Math.hypot(p[0] - layout.reverseBrick[0], p[1] - layout.reverseBrick[1]);
-    assert.ok(toBrick(d) < toBrick(o), `d${n} is between o${n} and the reverse brick`);
   }
+  // d1/d4 mark toward the reverse brick; d2/d3 stand between their attacker and their pole.
+  const leftPolePt = [layout.goalLineX, leftPole];
+  const rightPolePt = [layout.goalLineX, rightPole];
+  for (const n of [1, 4]) {
+    assert.ok(nearer(start(`d${n}`), start(`o${n}`), layout.reverseBrick),
+      `d${n} is between o${n} and the reverse brick`);
+  }
+  assert.ok(nearer(start('d2'), start('o2'), leftPolePt), 'd2 is between o2 and the left pole');
+  assert.ok(nearer(start('d3'), start('o3'), rightPolePt), 'd3 is between o3 and the right pole');
+  assert.ok(Math.abs(Math.hypot(start('o2')[0] - layout.goalLineX, start('o2')[1] - leftPole) - Math.hypot(1, 2)) < 0.01,
+    'o2 sits 1 up and 2 left of the left pole');
+  assert.ok(Math.abs(Math.hypot(start('o3')[0] - layout.goalLineX, start('o3')[1] - rightPole) - Math.hypot(1, 2)) < 0.01,
+    'o3 sits 1 down and 2 right of the right pole');
   // no two markers overlap, and no attacker is closer to a wrong defender than that
   for (let i = 0; i < play.entities.length; i += 1) {
     for (let j = i + 1; j < play.entities.length; j += 1) {
