@@ -253,6 +253,22 @@ body {
   background: transparent;
 }
 
+/* Help button in the view dock: bright pastel yellow so it reads as an "about" button,
+   not another view setting. Sized like the orbit buttons it sits next to. */
+.btn.help {
+  background: #fef08a;
+  border-color: #eab308;
+  color: #713f12;
+  padding: 0.28rem 0.5rem;
+  font-size: 1.14rem;
+  white-space: nowrap;
+}
+
+.btn.help:hover:not(:disabled) {
+  background: #fde047;
+  border-color: #ca8a04;
+}
+
 /* Two-way switches: the mode (setup/build) and the view (full pitch/goal). Both sides are
    always drawn, because the whole point of a two-position switch is that you can see where
    the other position is — hiding one half behind a word for its opposite makes the reader
@@ -821,6 +837,14 @@ body[data-drag-cursor='crop'] * {
   max-width: 100%;
 }
 
+/* The Zoom picker and its Help button share the dock's first row. */
+.dock-zoom {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
 .dock-size {
   display: grid;
   gap: 0.16rem;
@@ -854,6 +878,75 @@ body[data-drag-cursor='crop'] * {
   margin: 0.1rem 0 0;
   accent-color: var(--teal);
   cursor: pointer;
+}
+
+/* Help popup: a plain card listing every control, opened by the Help button. */
+.help-pop {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: min(80vh, calc(100vh - 2rem));
+  overflow: auto;
+  padding: 1rem 1.1rem 1.1rem;
+  border-radius: 0.7rem;
+  border: 1px solid rgba(168, 201, 183, 0.9);
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(20, 52, 43, 0.28);
+}
+
+.help-pop[hidden] {
+  display: none;
+}
+
+.help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.help-title {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.help-close {
+  font: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  width: 2.1rem;
+  height: 2.1rem;
+  flex: 0 0 auto;
+  border-radius: 0.45rem;
+  border: 1px solid #a8c9b7;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.help-close:hover {
+  border-color: var(--teal);
+  background: #eefaf4;
+}
+
+.help-list {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 1.02rem;
+  line-height: 1.4;
+  color: #1e293b;
+}
+
+.help-list strong {
+  color: var(--ink);
 }
 
 /* GIF export panel: left of the view dock, against the field's right sideline. Same

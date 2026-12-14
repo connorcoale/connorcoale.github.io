@@ -97,6 +97,9 @@ const barDelete = document.getElementById('barDelete');
 const resetMenu = document.getElementById('resetMenu');
 const resetYes = document.getElementById('resetYes');
 const resetNo = document.getElementById('resetNo');
+const helpBtn = document.getElementById('helpBtn');
+const helpPop = document.getElementById('helpPop');
+const helpClose = document.getElementById('helpClose');
 const snapSwitch = document.getElementById('snapSwitch');
 const snapSegs = Array.from(snapSwitch.querySelectorAll('[data-snap]'));
 
@@ -1121,6 +1124,9 @@ document.addEventListener('pointerdown', (evt) => {
   if (!barMenu.hidden && !barMenu.contains(evt.target)) closeBarMenu();
   if (!resetMenu.hidden && !resetMenu.contains(evt.target) && !resetBtn.contains(evt.target)) {
     closeResetMenu();
+  }
+  if (!helpPop.hidden && !helpPop.contains(evt.target) && !helpBtn.contains(evt.target)) {
+    closeHelp();
   }
 });
 
@@ -2795,6 +2801,38 @@ resetYes.addEventListener('click', () => {
   state.mode = 'place';
   clearPreview();
   renderAll();
+});
+
+/* ------------------------------------------------------------- help popup */
+
+function openHelp() {
+  closeDefMenu();
+  closeBarMenu();
+  closeResetMenu();
+  helpPop.hidden = false;
+  helpBtn.setAttribute('aria-expanded', 'true');
+  helpClose.focus();
+}
+
+function closeHelp() {
+  if (helpPop.hidden) return;
+  helpPop.hidden = true;
+  helpBtn.setAttribute('aria-expanded', 'false');
+}
+
+helpBtn.addEventListener('click', () => {
+  if (helpPop.hidden) openHelp();
+  else closeHelp();
+});
+
+helpClose.addEventListener('click', closeHelp);
+
+document.addEventListener('keydown', (evt) => {
+  if (evt.key === 'Escape' && !helpPop.hidden) {
+    evt.preventDefault();
+    closeHelp();
+    helpBtn.focus();
+  }
 });
 
 document.addEventListener('keydown', (evt) => {

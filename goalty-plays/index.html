@@ -86,19 +86,31 @@
         clue whether it resizes the players, the pitch or the panel.
       -->
       <div class="dock" id="viewDock" role="group" aria-label="View">
-        <div class="orbit" id="zoomSwitch" role="group" aria-label="Zoom">
-          <span class="orbit-label" aria-hidden="true">Zoom:</span>
-          <button type="button" class="btn ghost" data-zoom="goal" aria-pressed="true">
-            Goal
-          </button>
-          <button type="button" class="btn ghost" data-zoom="clear" aria-pressed="false">
-            Clear
-          </button>
-          <button type="button" class="btn ghost" data-zoom="mid" aria-pressed="false">
-            Mid
-          </button>
-          <button type="button" class="btn ghost" data-zoom="full" aria-pressed="false">
-            Full
+        <div class="dock-zoom">
+          <div class="orbit" id="zoomSwitch" role="group" aria-label="Zoom">
+            <span class="orbit-label" aria-hidden="true">Zoom:</span>
+            <button type="button" class="btn ghost" data-zoom="goal" aria-pressed="true">
+              Goal
+            </button>
+            <button type="button" class="btn ghost" data-zoom="clear" aria-pressed="false">
+              Clear
+            </button>
+            <button type="button" class="btn ghost" data-zoom="mid" aria-pressed="false">
+              Mid
+            </button>
+            <button type="button" class="btn ghost" data-zoom="full" aria-pressed="false">
+              Full
+            </button>
+          </div>
+          <button
+            id="helpBtn"
+            type="button"
+            class="btn help"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="helpPop"
+          >
+            Help
           </button>
         </div>
         <div class="dock-snap">
@@ -251,6 +263,30 @@
           Yes
         </button>
         <button type="button" class="menu-item" id="resetNo" role="menuitem">No</button>
+      </div>
+
+      <!-- Plain-language list of every control, opened by the Help button in the view dock. -->
+      <div class="help-pop" id="helpPop" role="dialog" aria-modal="true" aria-labelledby="helpTitle" hidden>
+        <div class="help-head">
+          <h2 class="help-title" id="helpTitle">Help</h2>
+          <button id="helpClose" type="button" class="help-close" aria-label="Close help">&times;</button>
+        </div>
+        <ul class="help-list">
+          <li><strong>Setup play</strong> — drag players to place them; drag the disc onto a player to pick who starts with it.</li>
+          <li><strong>Right-click a defender</strong> — in setup, opens a menu to orbit it onto the disc, brick, or reverse brick.</li>
+          <li><strong>Build play</strong> — right-drag a player to draw a move; right-drag the disc to draw a throw.</li>
+          <li><strong>Option + right-drag</strong> — in build, drag an attacker with Option held to move its defender along with it (Alt on Windows).</li>
+          <li><strong>Reset</strong> — clear the play.</li>
+          <li><strong>Defenders orbit</strong> — what the defenders line up around: disc, brick, or reverse brick.</li>
+          <li><strong>Zoom</strong> — goal, clear, mid, or full field.</li>
+          <li><strong>Snap cursor to</strong> — after you draw, put the playhead at the start or end of the move.</li>
+          <li><strong>Player size</strong> — make the markers bigger or smaller.</li>
+          <li><strong>Play name</strong> — the GIF file name; spaces become underscores.</li>
+          <li><strong>Save GIF</strong> — download the play as an animated GIF.</li>
+          <li><strong>Pre-play pad / Post-play pad</strong> — extra hold-still time before and after the action.</li>
+          <li><strong>Show play name</strong> — draw the play name on the field and in the GIF.</li>
+          <li><strong>Timeline</strong> — play or pause; drag the dot to scrub; drag a bar to move it, its ends to stretch it, right-click to delete it.</li>
+        </ul>
       </div>
 
       <!--
