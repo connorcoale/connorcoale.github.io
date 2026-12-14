@@ -21,7 +21,7 @@
 
   const G = (global.Goalty = global.Goalty || {});
   const { betweenPoint, clampToField, layoutForField } = G.field;
-  const { LIMITS, createPlay, nextGroup, poseAt, trackGroups } = G.format;
+  const { LIMITS, createPlay, nextGroup, poseAt, trackGroups, caughtAt } = G.format;
   const { trackKeys } = G.path;
   const {
     MARKER,
@@ -2757,6 +2757,10 @@ const GIF_PALETTE = [
   [127, 29, 29],    // dark red   #7f1d1d (defense tag)
 ];
 
+// Lead-in / lead-out added to the GIF around the animated span, in seconds. It keeps the
+// loop from starting mid-motion and lets the final pose settle before it restarts.
+const GIF_PAD = 0.25;
+
 /**
  * The viewBox of the zoom the user has selected right now, clipped to the field itself.
  * The zoomed board stretches to the full window, so its viewBox can carry a wide empty
@@ -2834,10 +2838,45 @@ function drawSvgToCanvas(svg, ctx, width, height) {
 }
 
 /**
+ * The time span the GIF should cover: the animated part of the play, padded by GIF_PAD on
+ * each side. Players' motion lives in their waypoint times and the disc's in its flight
+ * keys. A receiver's keys after a catch are dead (poseAt holds them at the catch), so their
+ * span is cut at that catch. When nothing is animated yet, fall back to the whole play.
+ */
+function gifSpan() {
+  const caught = caughtAt(state.play);
+  let first = Infinity;
+  let last = -Infinity;
+  for (const e of state.play.entities) {
+    const keys = (e.waypoints || []).slice().sort((a, b) => a[0] - b[0]);
+    if (!keys.length) continue;
+    const t0 = keys[0][0];
+    let t1 = keys[keys.length - 1][0];
+    const stop = caught.get(e.id);
+    if (stop !== undefined) {
+      if (stop <= t0) continue; // frozen at the catch before any drawn motion plays
+      t1 = Math.min(t1, stop);
+    }
+    first = Math.min(first, t0);
+    last = Math.max(last, t1);
+  }
+  for (const w of (state.play.disc && state.play.disc.flight) || []) {
+    first = Math.min(first, w[0]);
+    last = Math.max(last, w[0]);
+  }
+  if (!Number.isFinite(first)) return { start: 0, end: state.play.duration };
+  return {
+    start: Math.max(0, first - GIF_PAD),
+    end: Math.min(state.play.duration, last + GIF_PAD),
+  };
+}
+
+/**
  * Build the GIF bytes. Sampled with `poseAt` at 20 fps and rasterized to a canvas at a
  * sharp size (the longest side of the selected crop is 1440 px), then a fixed 8-colour
- * palette and full frames written by gif.js. Delays are distributed across the centisecond
- * GIF clock so the loop length matches the play's duration exactly.
+ * palette and full frames written by gif.js. Frames span the animated portion of the play
+ * plus a short lead-in/lead-out, and delays are distributed across the centisecond GIF
+ * clock so the loop length matches that span exactly.
  */
 async function buildGif(rawName, overlayName) {
   const vb = currentViewBox();
@@ -2846,9 +2885,11 @@ async function buildGif(rawName, overlayName) {
   const scale = maxSide / Math.max(vb.width, vb.height);
   const width = Math.max(2, Math.round(vb.width * scale));
   const height = Math.max(2, Math.round(vb.height * scale));
-  const duration = state.play.duration;
-  const frameCount = Math.max(1, Math.round(duration * fps));
-  const totalCs = Math.max(1, Math.round(duration * 100));
+  const span = gifSpan();
+  const start = span.start;
+  const length = Math.max(0, span.end - span.start);
+  const frameCount = Math.max(1, Math.round(length * fps));
+  const totalCs = Math.max(1, Math.round(length * 100));
   const baseDelay = Math.floor(totalCs / frameCount);
   const extra = totalCs - baseDelay * frameCount;
 
@@ -2864,7 +2905,7 @@ async function buildGif(rawName, overlayName) {
   const cache = new Map();
 
   for (let i = 0; i < frameCount; i += 1) {
-    const t = Math.min(duration, i / fps);
+    const t = Math.min(span.end, start + i / fps);
     const svg = exportFrameSvg(t, vb, width, height, overlayName ? rawName : '');
     await drawSvgToCanvas(svg, ctx, width, height);
     const data = ctx.getImageData(0, 0, width, height).data;
@@ -2896,8 +2937,9 @@ async function exportGif() {
   try {
     const bytes = await buildGif(rawName, overlay);
     const name = GIF.fileName(rawName);
+    const span = gifSpan();
     downloadBlob(new Blob([bytes], { type: 'image/gif' }), name);
-    flash(`Saved ${name} · ${state.play.duration.toFixed(1)} s at 20 fps`);
+    flash(`Saved ${name} · ${(span.end - span.start).toFixed(1)} s at 20 fps`);
   } catch (err) {
     flash(`GIF export failed: ${(err && err.message) || err}`);
   } finally {
