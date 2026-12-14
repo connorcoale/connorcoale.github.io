@@ -116,6 +116,33 @@
       </div>
 
       <!--
+        GIF export panel. It lives left of the view dock and hugs the field's right
+        sideline (playmaker.js measures both and positions it), so it sits in the same
+        empty column the timeline uses rather than covering the drawing. The name here is
+        the GIF's file name (sanitized to underscores by gif.js) and, optionally, a text
+        overlay drawn on the first pixels of every frame.
+      -->
+      <div class="gif-panel" id="gifPanel" role="group" aria-label="GIF export">
+        <div class="gif-row">
+          <label class="gif-label" for="gifNameInput">Play name</label>
+          <input
+            id="gifNameInput"
+            class="gif-name"
+            type="text"
+            value="Untitled play"
+            maxlength="80"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="gifExportBtn" type="button" class="btn">Save GIF</button>
+        </div>
+        <label class="gif-check">
+          <input id="gifOverlayCheck" type="checkbox" checked />
+          <span>Show play name</span>
+        </label>
+      </div>
+
+      <!--
         Setup-mode shortcut. A right-drag in setup does nothing at all — the set is frozen —
         but a right *click* on a defender is a placement, and this is the one placement a
         drag cannot express: swing the marker onto the line to a point without changing how
@@ -236,8 +263,11 @@
             <g id="entityLayer"></g>
             <g id="discLayer"></g>
           </g>
+          <text id="nameOverlay" class="name-overlay" aria-hidden="true"></text>
+          <g id="hoverNotice" class="hover-notice" aria-hidden="true"></g>
         </svg>
         <p class="hint" id="coordChip" aria-hidden="true"></p>
+        <p class="hint hint-warn" id="hoverNotify" aria-hidden="true"></p>
 
         <!--
           Visible until playmaker.js boots. If it stays visible, a script did not load or
@@ -249,7 +279,8 @@
             <p>
               One of the script files next to this page didn't load or failed to run. Keep
               <code>index.html</code> in the same folder as <code>field.js</code>,
-              <code>format.js</code>, <code>scene.js</code> and <code>playmaker.js</code> —
+              <code>format.js</code>, <code>scene.js</code>, <code>path.js</code>,
+              <code>gif.js</code> and <code>playmaker.js</code> —
               moving the HTML on its own is not enough.
             </p>
             <p class="boot-note">Opening this file straight from disk is fine; no server is needed.</p>
@@ -296,6 +327,7 @@
     <script defer src="format.js"></script>
     <script defer src="scene.js"></script>
     <script defer src="path.js"></script>
+    <script defer src="gif.js"></script>
     <script defer src="playmaker.js"></script>
   </body>
 </html>

@@ -28,6 +28,7 @@
     TEAM,
     discMarkup,
     entityMarkup,
+    esc,
     fieldMarkup,
     goalViewBox,
     clearViewBox,
@@ -35,6 +36,7 @@
     sceneTransform,
     viewBoxFor,
   } = G.scene;
+  const GIF = G.gif;
 
   const NS = 'http://www.w3.org/2000/svg';
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -55,6 +57,13 @@ const coordChip = document.getElementById('coordChip');
 const sizeRange = document.getElementById('sizeRange');
 const sizeValue = document.getElementById('sizeValue');
 const viewDock = document.getElementById('viewDock');
+const gifPanel = document.getElementById('gifPanel');
+const gifNameInput = document.getElementById('gifNameInput');
+const gifOverlayCheck = document.getElementById('gifOverlayCheck');
+const gifExportBtn = document.getElementById('gifExportBtn');
+const nameOverlay = document.getElementById('nameOverlay');
+const hoverNotice = document.getElementById('hoverNotice');
+const hoverNotify = document.getElementById('hoverNotify');
 
 /** Slider bounds for player size, and the default. */
 const SCALE_MIN = 0.3;
@@ -101,6 +110,15 @@ const HIT_SLOP_PX = 6;
 
 /** The field is always vertical: 90° clockwise, so +x (toward the goal) points down. */
 const ROTATE = true;
+
+/** Padding around the field inside every viewBox (kept in step with scene.js). */
+const FIELD_MARGIN = 0.8;
+
+/** Setup-mode warning above a player whose start, if moved, deletes their animation. */
+const HOVER_NOTICE_TEXT = 'Moving this start position deletes later animations';
+const WARN_H = 0.42; // half-height of the on-field warning triangle, in field units
+const WARN_W = 0.46; // half-width
+const WARN_GAP = 0.24; // gap between the marker and the triangle
 
 /** What this machine calls the modifier that pairs an attacker with its defender. */
 const PAIR_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? 'Option' : 'Alt';
@@ -177,6 +195,8 @@ let moveFrame = 0;
 let ghostDisc = null;
 /** @type {{i0: number, i1: number, t0: number, t1: number, from: string, to: string}|null} */
 let stretch = null;
+/** Entity the pointer is over (for the setup-mode "deletes animations" warning). */
+let hoverId = null;
 
 const layout = () => layoutForField(state.play.field);
 const byId = (id) => state.play.entities.find((e) => e.id === id) || null;
@@ -221,6 +241,124 @@ function renderField() {
   board.setAttribute('aria-label', `Goaltimate field, ${l.name}, ${r2(l.length)} by ${r2(l.width)} yards`);
   scene.setAttribute('transform', sceneTransform(l, ROTATE));
   fieldLayer.innerHTML = fieldMarkup(l, { rotate: ROTATE });
+  renderNameOverlay();
+}
+
+/**
+ * Top-left of the visible field, inset by the same margin the viewBox pads the pitch
+ * with, so the play name sits just inside the lines instead of straddling them. `cropTop`
+ * is the crop's top edge in field units — the field's own top line when that is visible.
+ */
+function nameOverlayPos(cropTop) {
+  const full = viewBoxFor(layout(), ROTATE); // field bounds + FIELD_MARGIN padding
+  const fieldLeft = full.x + FIELD_MARGIN;
+  const fieldTop = full.y + FIELD_MARGIN;
+  const top = Math.max(fieldTop, cropTop);
+  return { x: fieldLeft + FIELD_MARGIN, y: top + FIELD_MARGIN };
+}
+
+/**
+ * Draw the play name on the field, pinned just inside the top-left of the visible field
+ * (the same crop the GIF keeps). Sized in field units so it scales with the zoom; hidden
+ * when the name is blank or the "Show play name" switch is off.
+ */
+function renderNameOverlay() {
+  const name = gifNameInput.value;
+  if (!gifOverlayCheck.checked || !name.trim()) {
+    nameOverlay.textContent = '';
+    return;
+  }
+  const vb = currentViewBox();
+  const pos = nameOverlayPos(vb.y);
+  nameOverlay.setAttribute('x', r2(pos.x));
+  nameOverlay.setAttribute('y', r2(pos.y));
+  nameOverlay.setAttribute('font-size', r2(FIELD_MARGIN));
+  nameOverlay.setAttribute('stroke-width', r2(FIELD_MARGIN * 0.06));
+  nameOverlay.textContent = name;
+}
+
+/**
+ * Convert an unrotated field-space point to the board's rotated coordinate space, so an
+ * upright overlay (a sibling of the rotated scene) can be pinned over the entity.
+ */
+function toBoardSpace(p) {
+  if (!ROTATE) return p;
+  const [cx, cy] = layout().center;
+  return [cx - (p[1] - cy), cy + (p[0] - cx)];
+}
+
+/**
+ * Setup-mode warning above a player whose start position, if moved, deletes their recorded
+ * animation. The on-field part is just a small yellow exclamation clamped inside the field
+ * lines; the words live in the yellow notification chip on the right (the same corner the
+ * app already uses for one-off messages).
+ */
+function renderHoverNotice() {
+  const e = state.mode === 'place' && state.time === 0 && hoverId ? byId(hoverId) : null;
+  if (!e || !e.waypoints.length) {
+    if (!hoverNotice.hasAttribute('hidden') || hoverNotice.textContent) {
+      hoverNotice.setAttribute('hidden', '');
+      hoverNotice.textContent = '';
+    }
+    hoverNotify.textContent = '';
+    return;
+  }
+  const drawn = drawnPose();
+  const p = drawn.at.get(e.id) || e.start;
+  const [bx, by] = toBoardSpace(p);
+  const r = MARKER.radius * state.scale;
+
+  hoverNotice.removeAttribute('hidden');
+  hoverNotice.textContent = '';
+
+  const tri = document.createElementNS(NS, 'path');
+  tri.setAttribute('class', 'hover-notice-tri');
+  tri.setAttribute('d', `M 0 ${r2(-WARN_H)} L ${r2(WARN_W)} ${r2(WARN_H)} L ${r2(-WARN_W)} ${r2(WARN_H)} Z`);
+  hoverNotice.appendChild(tri);
+
+  const mark = document.createElementNS(NS, 'text');
+  mark.setAttribute('class', 'hover-notice-mark');
+  mark.setAttribute('x', '0');
+  mark.setAttribute('y', r2(WARN_H * 0.22));
+  mark.setAttribute('font-size', r2(WARN_H * 0.95));
+  mark.textContent = '!';
+  hoverNotice.appendChild(mark);
+
+  // Keep the exclamation inside the field lines: shift it sideways near an end line, and
+  // drop it below the marker when there is no room above (a player tight on the sideline).
+  const full = viewBoxFor(layout(), ROTATE);
+  const fieldL = full.x + FIELD_MARGIN;
+  const fieldR = full.x + full.width - FIELD_MARGIN;
+  const fieldT = full.y + FIELD_MARGIN;
+  const fieldB = full.y + full.height - FIELD_MARGIN;
+  const cx = Math.min(fieldR - WARN_W, Math.max(fieldL + WARN_W, bx));
+  let cy = by - r - WARN_GAP - WARN_H;
+  if (cy < fieldT + WARN_H) cy = by + r + WARN_GAP + WARN_H;
+  if (cy > fieldB - WARN_H) cy = fieldB - WARN_H;
+  hoverNotice.setAttribute('transform', `translate(${r2(cx)} ${r2(cy)})`);
+
+  hoverNotify.textContent = HOVER_NOTICE_TEXT;
+}
+
+/**
+ * Track what the pointer is over, on every move, so the warning survives pointer capture
+ * (a drag retargets the pointer to the board, which would otherwise strand the hover).
+ * Only players count: the disc's start is moved by dropping it, never by a plain drag, and
+ * that path already refuses while throws exist rather than deleting them.
+ */
+function updateHover(clientX, clientY) {
+  let next = null;
+  if (!drag && state.mode === 'place' && state.time === 0) {
+    const p = toField({ clientX, clientY });
+    if (p) {
+      const id = pickAt(p, 0);
+      if (id && id !== 'disc') next = id;
+    }
+  }
+  if (next !== hoverId) {
+    hoverId = next;
+    renderHoverNotice();
+  }
 }
 
 function renderEntities() {
@@ -300,12 +438,13 @@ function discPosition() {
 }
 
 /**
- * Where everything is *drawn* at the playhead: the pose, plus the held disc nudged onto
+ * Where everything is *drawn* at a given instant: the pose, plus the held disc nudged onto
  * its holder's rim. Hit-testing and orbiting work off this rather than the stored start
- * points, so at t > 0 you grab the marker you can actually see.
+ * points, so at t > 0 you grab the marker you can actually see. Parameterised so GIF export
+ * can pose the same drawing at any time without touching the playhead.
  */
-function drawnPose() {
-  const pose = poseAt(state.play, state.time);
+function poseAtDrawn(t) {
+  const pose = poseAt(state.play, t);
   const at = new Map();
   for (const p of pose.entities) at.set(p.id, [p.x, p.y]);
   let disc = [pose.disc.x, pose.disc.y];
@@ -316,6 +455,10 @@ function drawnPose() {
     disc = [disc[0] + Math.cos(rad) * d, disc[1] + Math.sin(rad) * d];
   }
   return { at, disc, holder: pose.disc.holder };
+}
+
+function drawnPose() {
+  return poseAtDrawn(state.time);
 }
 
 function markSelection() {
@@ -348,6 +491,9 @@ function syncControls() {
   playBtn.setAttribute('aria-label', playWord);
   playBtn.title = playWord;
   playBtn.setAttribute('aria-pressed', String(state.playing));
+  // Setup is a frozen t = 0 pose: there is nothing to play, so the transport is disabled
+  // and the rail reads against the still frame.
+  playBtn.disabled = state.mode !== 'build';
   // Two-position switches: both halves stay on screen and the pressed one is the state, so
   // nothing has to be decoded from a word that names the opposite of what is showing.
   for (const seg of zoomSegs) {
@@ -381,6 +527,10 @@ function syncControls() {
   closeDefMenu();
   closeBarMenu();
   renderRail();
+  // The warning is a setup-time, t = 0 thing only; drop any stale hover when we leave that
+  // context so it cannot reappear the moment the user returns without actually hovering.
+  if (state.mode !== 'place' || state.time !== 0) hoverId = null;
+  renderHoverNotice();
 }
 
 /* ---------------------------------------------------------------- timeline */
@@ -473,6 +623,26 @@ function sizeRail() {
   const room = Math.round(dock.top - top - 10);
   rail.style.maxHeight = dock.height ? `${Math.max(140, room)}px` : '';
   rail.classList.toggle('is-tight', dock.height > 0 && room < rail.scrollHeight);
+
+  // The GIF panel belongs to the same bottom-right cluster: its left edge hugs the field's
+  // right sideline and its right edge stops short of the dock. When the window is too narrow
+  // for both, it keeps a fixed readable width and floats left of the dock instead of being
+  // crushed between the two.
+  if (gifPanel) {
+    const gap = 10;
+    const fieldEdge = Math.round(right + gap);
+    const dockLeft = Math.round(dock.left - gap);
+    const panelWidth = dockLeft - fieldEdge;
+    if (panelWidth >= 200) {
+      gifPanel.style.left = `${fieldEdge}px`;
+      gifPanel.style.width = `${panelWidth}px`;
+      gifPanel.classList.remove('is-compact');
+    } else {
+      gifPanel.style.left = `${Math.max(gap, dockLeft - 13 * 16)}px`;
+      gifPanel.style.width = '13rem';
+      gifPanel.classList.add('is-compact');
+    }
+  }
 }
 
 function barFor(spec, scale) {
@@ -774,13 +944,18 @@ function orbitSnap(id, key) {
     return false;
   }
   const to = clampToField(layout(), landing, LIMITS.margin);
+  const hadTrack = e.waypoints.length > 0;
   shiftPlayer(e, to);
   faceToward(e, oPos);
   renderEntities();
   markSelection();
   renderRail();
+  renderHoverNotice();
   const off = Math.hypot(e.start[0] - oPos[0], e.start[1] - oPos[1]);
-  flash(`${label(id)} orbited ${ORBIT_LABEL[key]} — ${off.toFixed(1)} yd off ${label(mate.id)}`);
+  flash(
+    `${label(id)} orbited ${ORBIT_LABEL[key]} — ${off.toFixed(1)} yd off ${label(mate.id)}` +
+      (hadTrack ? ' · animation deleted' : ''),
+  );
   return true;
 }
 
@@ -1186,41 +1361,14 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
 }
 
 /**
- * Move a player *and* their track. A recorded animation belongs to the play that placed
- * them, so dragging their start slides the whole thing instead of detaching a path from a
- * body that is no longer under it. The slide is limited so that no keyframe leaves the
- * field, which can leave the marker short of the pointer when the track already reaches an
- * edge — better a marker that stops than a path that clips.
+ * Move a player's start in setup mode. A recorded animation is attached to the start
+ * position, so moving it detaches the whole track: the keys are deleted rather than left
+ * stranded away from the body that drew them (the hover warning said this would happen).
+ * The start is clamped so the marker stays inside the field.
  */
 function shiftPlayer(e, target) {
-  const { x0, y0, x1, y1 } = layout().bounds;
-  const m = LIMITS.margin;
-  const pts = e.waypoints.length ? [e.start, ...e.waypoints.map((k) => [k[1], k[2]])] : [e.start];
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const [x, y] of pts) {
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-  const fit = (want, lo, hi) => (lo > hi ? 0 : Math.min(hi, Math.max(lo, want)));
-  const dx = fit(target[0] - e.start[0], x0 + m - minX, x1 - m - maxX);
-  const dy = fit(target[1] - e.start[1], y0 + m - minY, y1 - m - maxY);
-  e.start = [r2(e.start[0] + dx), r2(e.start[1] + dy)];
-  if (dx || dy) {
-    // Slide every key, and keep each key's columns: the fourth element is the gesture that
-    // owns the key, so rebuilding the tuple would detach the track from its bar in the
-    // timeline — a moving player would quietly lose their animation identity.
-    e.waypoints = e.waypoints.map((k) => {
-      const next = k.slice();
-      next[1] = r2(k[1] + dx);
-      next[2] = r2(k[2] + dy);
-      return next;
-    });
-  }
+  e.start = clampToField(layout(), target, LIMITS.margin);
+  if (e.waypoints.length) e.waypoints = [];
   return e.start;
 }
 
@@ -1376,9 +1524,15 @@ function moveTo(clientX, clientY) {
   } else {
     const e = byId(drag.id);
     if (!e) return false;
+    const hadTrack = e.waypoints.length > 0;
     const pos = shiftPlayer(e, target);
     const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
     if (g) applyEntityTransform(g, e);
+    if (hadTrack) {
+      drag.deletedTrack = true;
+      renderRail();
+      renderHoverNotice();
+    }
     if (holderId() === e.id) renderDisc();
     chip(`${fmt(pos[0])}, ${fmt(pos[1])}`);
   }
@@ -1403,6 +1557,8 @@ board.addEventListener('pointermove', (evt) => {
   if (drag) {
     queueMove(evt.clientX, evt.clientY);
     evt.preventDefault();
+  } else {
+    updateHover(evt.clientX, evt.clientY);
   }
   noteMenuTravel(evt.clientX, evt.clientY);
 });
@@ -1417,6 +1573,7 @@ board.addEventListener('mousedown', (evt) => {
 
 window.addEventListener('mousemove', (evt) => {
   if (drag) queueMove(evt.clientX, evt.clientY);
+  else updateHover(evt.clientX, evt.clientY);
   noteMenuTravel(evt.clientX, evt.clientY);
 });
 
@@ -1580,6 +1737,8 @@ function endDrag(evt) {
     markThrowTarget(null);
     if (finished.moved && drop) placeDiscStart(drop);
     renderDisc();
+  } else if (finished.deletedTrack) {
+    flash(`Deleted ${label(finished.id)}'s animation`);
   }
   updateStatus();
 }
@@ -2040,6 +2199,10 @@ function nudge(id, dx, dy) {
     flash('Switch to Setup play to nudge players');
     return;
   }
+  if (state.time > 0) {
+    flash('Set the playhead to 0.0 s to nudge players');
+    return;
+  }
   if (id === 'disc') {
     // A nudge is a placement with no drop, so there is nothing to say who the disc starts
     // with. Point at the answer instead of guessing it.
@@ -2048,9 +2211,15 @@ function nudge(id, dx, dy) {
   }
   const e = byId(id);
   if (!e) return;
+  const hadTrack = e.waypoints.length > 0;
   shiftPlayer(e, [e.start[0] + dx, e.start[1] + dy]);
   const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
   if (g) applyEntityTransform(g, e);
+  if (hadTrack) {
+    renderRail();
+    renderHoverNotice();
+    flash(`Deleted ${label(id)}'s animation`);
+  }
   if (holderId() === e.id) renderDisc();
   updateStatus();
 }
@@ -2073,6 +2242,7 @@ sizeRange.addEventListener('input', () => {
   state.scale = Number.isFinite(v) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, v)) : SCALE_DEFAULT;
   sizeValue.textContent = `${state.scale.toFixed(2)}\u00d7`;
   renderEntities();
+  renderHoverNotice();
 });
 playBtn.addEventListener('click', () => {
   if (state.playing) stopPlaying();
@@ -2114,6 +2284,7 @@ window.addEventListener('resize', () => {
   // The playhead and the second-grid are measured in pixels, so a resize invalidates them
   // even though not a single byte of the play changed.
   renderRail();
+  renderNameOverlay();
 });
 
 /** Clamp a timed track to `duration`, keeping the last key when two collapse onto one time. */
@@ -2540,6 +2711,206 @@ document.addEventListener(
   },
   { passive: false },
 );
+
+/* ------------------------------------------------------------------- GIF */
+
+/**
+ * The same CSS the live board gets, inlined into each exported SVG. A data-URL image does
+ * not read the page's stylesheet, so the frame carries its own copy. This list is the field
+ * drawing only — no selection, target or preview rules, because a GIF is the play, not the
+ * editor chrome around it.
+ */
+const GIF_CSS = `<style>
+  .pitch{fill:#fff;stroke:#0f172a;stroke-width:0.1px}
+  .clear-line{stroke:#0f172a;stroke-width:0.09px;stroke-dasharray:0.22px 0.2px;stroke-linecap:round}
+  .arc{fill:none;stroke:#0f172a;stroke-width:0.07px}
+  .hoop{stroke:#0f172a;stroke-width:0.1px;stroke-linecap:round}
+  .hoop-post{stroke:#0f172a;stroke-width:0.1px;stroke-linecap:round}
+  .brick{fill:#0f172a;stroke:#fff;stroke-width:0.08px}
+  text{font-family:'PT Sans',system-ui,-apple-system,'Segoe UI',sans-serif;text-anchor:middle}
+  .name-overlay{text-anchor:start;dominant-baseline:hanging}
+  .entity .hit,.disc-group .disc-hit{fill:#fff;fill-opacity:0}
+  .entity .marker{stroke-width:0.12px}
+  .entity[data-team='D'] .marker{stroke-dasharray:0.28px 0.16px}
+  .entity[data-team='D'] .tag{fill:#7f1d1d}
+  .entity[data-team='O'] .tag{fill:#1e3a8a}
+  .tag{font-size:0.88px;font-weight:700;fill:#1e3a8a;paint-order:stroke;stroke:#fff;stroke-width:0.14px;stroke-linejoin:round;pointer-events:none}
+  .halo{fill:none;stroke:#0284c7;stroke-width:0.12px;stroke-dasharray:0.28px 0.2px;opacity:0;pointer-events:none}
+  .disc{fill:#fff;stroke:#0f172a;stroke-width:0.1px}
+  .disc-group.is-held .disc{fill:#fff}
+  .disc-hub{fill:#0f172a;pointer-events:none}
+</style>`;
+
+/**
+ * The only eight colours the drawing uses. A fixed global palette (rather than a
+ * median-cut of the rendered pixels) keeps the GIF exact and makes the edge posterization
+ * predictable: black, white, blue/light-blue/dark-blue, red/light-red/dark-red.
+ */
+const GIF_PALETTE = [
+  [15, 23, 42],     // black      #0f172a
+  [255, 255, 255],  // white      #ffffff
+  [29, 78, 216],    // blue       #1d4ed8 (offense stroke)
+  [219, 234, 254],  // light blue #dbeafe (offense fill)
+  [30, 58, 138],    // dark blue  #1e3a8a (offense tag)
+  [185, 28, 28],    // red        #b91c1c (defense stroke)
+  [254, 226, 226],  // light red  #fee2e2 (defense fill)
+  [127, 29, 29],    // dark red   #7f1d1d (defense tag)
+];
+
+/**
+ * The viewBox of the zoom the user has selected right now, clipped to the field itself.
+ * The zoomed board stretches to the full window, so its viewBox can carry a wide empty
+ * column (or a tall empty strip on a portrait window) beside the pitch; the GIF keeps only
+ * the part of that crop the field actually occupies.
+ */
+function currentViewBox() {
+  const l = layout();
+  const w = board.clientWidth || board.getBoundingClientRect().width || 1;
+  const h = board.clientHeight || board.getBoundingClientRect().height || 1;
+  const vb =
+    state.zoom === 'goal'
+      ? goalViewBox(l, w, h)
+      : state.zoom === 'clear'
+        ? clearViewBox(l, w, h)
+        : state.zoom === 'mid'
+          ? midViewBox(l, w, h)
+          : viewBoxFor(l, ROTATE);
+  const full = viewBoxFor(l, ROTATE); // field bounds + the board's usual margin, rotated
+  const x = Math.max(vb.x, full.x);
+  const y = Math.max(vb.y, full.y);
+  const right = Math.min(vb.x + vb.width, full.x + full.width);
+  const bottom = Math.min(vb.y + vb.height, full.y + full.height);
+  return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
+}
+
+/** One player, as the board draws it: the scene markup plus the upright tag rotation. */
+function entityFrameMarkup(e, x, y) {
+  let inner = entityMarkup(e);
+  if (ROTATE) inner = inner.replace('<text class="tag"', '<text class="tag" transform="rotate(-90)"');
+  return `<g class="entity" data-team="${e.team}" transform="translate(${r2(x)} ${r2(y)}) scale(${state.scale})">${inner}</g>`;
+}
+
+/** The disc at a frame instant, held or in flight. */
+function discFrameMarkup(x, y, held) {
+  return `<g class="disc-group${held ? ' is-held' : ''}" transform="translate(${r2(x)} ${r2(y)})">${discMarkup()}</g>`;
+}
+
+/** A complete SVG frame, in the selected zoom's viewBox, with the optional name overlay. */
+function exportFrameSvg(t, vb, width, height, overlayName) {
+  const l = layout();
+  const drawn = poseAtDrawn(t);
+  // The board is transparent; the page behind it is white. Fill the frame with white so
+  // the GIF's margin matches what the user saw when they cropped.
+  let body = `<rect x="${r2(vb.x)}" y="${r2(vb.y)}" width="${r2(vb.width)}" height="${r2(vb.height)}" fill="#fff"/>`;
+  body += `<g transform="${sceneTransform(l, ROTATE)}">${fieldMarkup(l)}`;
+  for (const e of state.play.entities) {
+    const p = drawn.at.get(e.id) || e.start;
+    body += entityFrameMarkup(e, p[0], p[1]);
+  }
+  body += discFrameMarkup(drawn.disc[0], drawn.disc[1], !!drawn.holder);
+  body += `</g>`;
+  if (overlayName) {
+    // Same anchor as the live overlay: just inside the field's top-left corner, inset by
+    // the viewBox padding and sized in field units, so it never crosses a sideline and
+    // scales with the zoom.
+    const pos = nameOverlayPos(vb.y);
+    const fs = FIELD_MARGIN;
+    body += `<text class="name-overlay" x="${r2(pos.x)}" y="${r2(pos.y)}" font-size="${r2(fs)}" fill="#0f172a" stroke="#fff" stroke-width="${r2(fs * 0.06)}" stroke-linejoin="round" paint-order="stroke" font-weight="700">${esc(overlayName)}</text>`;
+  }
+  return `<svg xmlns="${NS}" width="${width}" height="${height}" viewBox="${r2(vb.x)} ${r2(vb.y)} ${r2(vb.width)} ${r2(vb.height)}">${GIF_CSS}${body}</svg>`;
+}
+
+/** Rasterize one SVG string onto the shared canvas at the frame's pixel size. */
+function drawSvgToCanvas(svg, ctx, width, height) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve();
+    };
+    img.onerror = () => reject(new Error('could not render a GIF frame'));
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
+}
+
+/**
+ * Build the GIF bytes. Sampled with `poseAt` at 20 fps and rasterized to a canvas at a
+ * sharp size (the longest side of the selected crop is 1440 px), then a fixed 8-colour
+ * palette and full frames written by gif.js. Delays are distributed across the centisecond
+ * GIF clock so the loop length matches the play's duration exactly.
+ */
+async function buildGif(rawName, overlayName) {
+  const vb = currentViewBox();
+  const fps = 20;
+  const maxSide = 1440; // high resolution: 1440 px on the longest side of the crop
+  const scale = maxSide / Math.max(vb.width, vb.height);
+  const width = Math.max(2, Math.round(vb.width * scale));
+  const height = Math.max(2, Math.round(vb.height * scale));
+  const duration = state.play.duration;
+  const frameCount = Math.max(1, Math.round(duration * fps));
+  const totalCs = Math.max(1, Math.round(duration * 100));
+  const baseDelay = Math.floor(totalCs / frameCount);
+  const extra = totalCs - baseDelay * frameCount;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  // The drawing uses only the eight GIF_PALETTE colours, so a fixed global table
+  // reproduces it exactly; no per-frame quantization is needed.
+  const palette = GIF_PALETTE;
+  const writer = GIF.createWriter(width, height, palette);
+  const cache = new Map();
+
+  for (let i = 0; i < frameCount; i += 1) {
+    const t = Math.min(duration, i / fps);
+    const svg = exportFrameSvg(t, vb, width, height, overlayName ? rawName : '');
+    await drawSvgToCanvas(svg, ctx, width, height);
+    const data = ctx.getImageData(0, 0, width, height).data;
+    writer.addFrame(GIF.mapFrame(data, width, height, palette, cache), baseDelay + (i < extra ? 1 : 0));
+  }
+  return writer.finish();
+}
+
+function downloadBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function exportGif() {
+  // Freeze the drawing at the current instant before we rasterize: otherwise the playhead
+  // would keep advancing under the export and the frames would not line up with what was
+  // on screen when the button was pressed.
+  if (state.playing) stopPlaying();
+  const rawName = gifNameInput.value;
+  const overlay = gifOverlayCheck.checked;
+  const originalText = gifExportBtn.textContent;
+  gifExportBtn.disabled = true;
+  gifExportBtn.textContent = 'Saving…';
+  try {
+    const bytes = await buildGif(rawName, overlay);
+    const name = GIF.fileName(rawName);
+    downloadBlob(new Blob([bytes], { type: 'image/gif' }), name);
+    flash(`Saved ${name} · ${state.play.duration.toFixed(1)} s at 20 fps`);
+  } catch (err) {
+    flash(`GIF export failed: ${(err && err.message) || err}`);
+  } finally {
+    gifExportBtn.disabled = false;
+    gifExportBtn.textContent = originalText;
+  }
+}
+
+gifNameInput.addEventListener('input', renderNameOverlay);
+gifNameInput.addEventListener('focus', () => gifNameInput.select());
+durationInput.addEventListener('focus', () => durationInput.select());
+gifOverlayCheck.addEventListener('change', renderNameOverlay);
+gifExportBtn.addEventListener('click', exportGif);
 
 renderAll();
 

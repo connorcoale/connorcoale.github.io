@@ -31,7 +31,7 @@ body {
 
 body {
   font-family: 'PT Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  background: #e9f4ee;
+  background: #fff;
   color: var(--ink);
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
@@ -842,6 +842,82 @@ body[data-drag-cursor='crop'] * {
   cursor: pointer;
 }
 
+/* GIF export panel: left of the view dock, against the field's right sideline. Same
+   frosted-card chrome as the dock so the two read as one bottom-right cluster, but the
+   panel is positioned by playmaker.js (the sideline and the dock both move with zoom and
+   window size, so no fixed left/width here). */
+.gif-panel {
+  position: absolute;
+  bottom: 0.5rem;
+  z-index: 3;
+  min-width: 12.5rem;
+  display: grid;
+  gap: 0.34rem;
+  padding: 0.42rem 0.46rem 0.5rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(168, 201, 183, 0.75);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 8px 22px rgba(20, 52, 43, 0.12);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.gif-panel .btn {
+  flex: 0 0 auto;
+}
+
+.gif-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.gif-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+.gif-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.14rem 0.3rem;
+  border: 1px solid #a8c9b7;
+  border-radius: 0.3rem;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.gif-name:focus-visible {
+  outline: 2px solid #0f172a;
+  outline-offset: 2px;
+}
+
+.gif-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.92rem;
+  color: #0f172a;
+  cursor: pointer;
+}
+
+.gif-check input {
+  accent-color: var(--teal);
+}
+
+/* When there is no room between the sideline and the dock (a narrow window), the panel
+   keeps a fixed readable width and is allowed to float over the pitch rather than being
+   crushed to nothing. */
+.gif-panel.is-compact {
+  min-width: 0;
+  padding: 0.34rem 0.36rem 0.4rem;
+}
+
 /* ------------------------------------------------------------------- field */
 
 .field-wrap {
@@ -881,6 +957,40 @@ body[data-drag-cursor='crop'] * {
   text-anchor: middle;
 }
 
+/* The play name drawn on the field itself (and baked into the GIF when shown). Sibling of
+   the rotated scene so it stays upright, pinned to the top-left of the visible field. */
+#board .name-overlay {
+  fill: #0f172a;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-linejoin: round;
+  text-anchor: start;
+  dominant-baseline: hanging;
+  pointer-events: none;
+}
+
+/* Setup-mode warning: a small yellow exclamation above a player whose start, if moved,
+   deletes their recorded animation. Sibling of the rotated scene so it stays upright, like
+   the play name. */
+#board .hover-notice {
+  pointer-events: none;
+}
+
+#board .hover-notice-tri {
+  fill: #facc15;
+  stroke: #0f172a;
+  stroke-width: 0.06;
+  stroke-linejoin: round;
+}
+
+#board .hover-notice-mark {
+  fill: #0f172a;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
 .hint {
   position: absolute;
   right: 0.9rem;
@@ -899,6 +1009,19 @@ body[data-drag-cursor='crop'] * {
 }
 
 .hint:empty {
+  display: none;
+}
+
+/* The hover warning's words live in a yellow chip stacked just above the coordinate
+   readout: the same bottom-right notification corner, but unmistakably a warning. */
+.hint-warn {
+  bottom: calc(var(--dock-h, 0px) + 2.3rem);
+  color: #0f172a;
+  background: #facc15;
+  font-weight: 600;
+}
+
+.hint-warn:empty {
   display: none;
 }
 
@@ -977,7 +1100,6 @@ body[data-drag-cursor='crop'] * {
   fill: none;
   stroke: var(--ink);
   stroke-width: 0.07px;
-  stroke-opacity: 0.7;
 }
 
 /* The goal line between the posts is a normal-weight line like every other line. */
@@ -1084,7 +1206,7 @@ body[data-drag-cursor='crop'] * {
 }
 
 .disc-group.is-held .disc {
-  fill: #fefce8;
+  fill: #fff;
 }
 
 .disc-hub {
