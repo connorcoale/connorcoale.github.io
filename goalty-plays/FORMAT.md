@@ -1,0 +1,192 @@
+# `.glt` play file format + field geometry
+
+Milestone 0 spec. Implemented by [`format.js`](format.js) and [`field.js`](field.js);
+machine-readable schema in [`schema.json`](schema.json).
+
+Everything here is in **yards**. Nothing in this format knows about pixels.
+
+---
+
+## 1. Coordinate system
+
+```
+        y
+        ^
+        |        goal box (12 yd)      hoop
+   26 --+----------------------+---------|--
+        |                      |  key arc |
+        |     central zone     |  goal arc|
+        |      (24 yd)         |          |
+    0 --+----------------------+---------|--> x
+        0         10          34         46
+        <-clear box->
+        (10 yd)
+```
+
+- **Units:** yards (feet only where a source quotes feet: 4 ft brick, 11 ft hoop).
+- **Origin `(0,0)`** at the corner of the playing field at the **clearing end**.
+- **`+x` points toward the goal**; **`+y` across the field**.
+- The hoop sits **on the goal line**, so the goal box extends *behind* it in `+x`.
+- Entities store field units only. Conversion to screen space is the renderer's job
+  (`getScreenCTM().inverse()`), never baked into a file.
+
+Why this origin: plays are authored from the clearing end toward the goal, so
+increasing `x` is increasing progress, and `x < 10` is the clear box — which makes
+"is this a two-point shot?" a coordinate comparison for later rules hints.
+
+---
+
+## 2. Field layouts
+
+Layouts are data in [`field.js`](field.js). A league variant is a new layout id, not
+a new file format and not a fork.
+
+### `usa-4v4-rect` (default, source-verified)
+
+| Element | Value |
+|---|---|
+| Field | 46 × 26 yd, origin at clearing-end corner |
+| Clear line | `x = 10`, box 10 × 26 |
+| Central zone | `x = 10 … 34` |
+| Goal line | `x = 34` (goal box is the last 12 yd) |
+| Hoop | 6 yd wide, centred on `y = 13`, on the goal line; 3.66 yd (11 ft) apex |
+| Hoop posts | `(34, 10)` and `(34, 16)` |
+| Front brick | 4 ft (1.333 yd) in front of the hoop → `(32.667, 13)` |
+| Reverse brick | 6 yd behind the hoop → `(40, 13)` |
+| Key arc | arc through both posts and the front brick (apex in the central zone) |
+| Goal arc | arc through both posts and the reverse brick (apex in the goal box) |
+
+The play file stores `length`/`width`, so a 44- or 48-yd league variant is a data
+edit. Any resize scales the lines, bricks and posts proportionally.
+
+### `traditional-circle` (draft, approximate)
+
+45 yd diameter circle, 10 yd deep clear band, hoop (6 yd wide, 3.66 yd apex) at
+`x = 35`, 8 yd deep half-oval goal area. Marked `confidence: 'approximate'` in
+`field.js` — it exists to prove the renderer is data-driven and is **not** the v1
+default. See `goalty-rules.md` §3.3 for why the numbers are fuzzy.
+
+Derived, not hand-written: `keyArc` / `goalArc` are computed by `arcThrough()` from
+posts + brick so the arcs always pass through all three points.
+
+---
+
+## 3. Play object
+
+```json
+{
+  "format": "goaltimate-play",
+  "version": 1,
+  "name": "Clear-side pick and roll",
+  "meta": { "author": "…", "notes": "…", "created": "…" },
+  "field": { "layout": "usa-4v4-rect", "length": 46, "width": 26, "units": "yd" },
+  "duration": 10,
+  "entities": [
+    {
+      "id": "o1",
+      "team": "O",
+      "label": "1",
+      "start": [6, 7],
+      "facing": 0,
+      "waypoints": [[1.6, 6.5, 7.5], [3.0, 8, 8]]
+    }
+  ],
+  "disc": {
+    "states": [[0, "o1"], [1.5, null], [2.2, "o2"]],
+    "flight": [[1.5, 6.5, 7.5], [2.2, 16, 13.5]],
+    "arc": 1.2
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `format` | Magic string, `"goaltimate-play"`. Content sniffing uses this, not the file extension. |
+| `version` | Integer. Readers **reject** versions newer than they understand rather than guessing. |
+| `duration` | Playback seconds, clamped to `0.1 … 30`. Default `10`. |
+| `entities[].start` | Position when no waypoint governs `t`. |
+| `entities[].facing` | Degrees clockwise from `+x`, normalized to `[0, 360)`. Drives the arrow. |
+| `entities[].waypoints` | `[t, x, y]`, sorted, unique `t`, `t ∈ [0, duration]`. |
+| `disc.states` | `[t, entityId \| null]`. `null` = in flight. |
+| `disc.flight` | `[t, x, y]` airborne path keyframes. |
+| `disc.arc` | Peak loft in yards (`0` = flat line drive). |
+
+### Interpolation contract (implemented in M3, specified here)
+
+- Position at time `t` = interpolation of `start` followed by `waypoints`, in time
+  order. **Before the first and after the last keyframe the entity holds still.**
+- No waypoints ⇒ the entity is static at `start`.
+- **Each segment keeps its own duration.** A player who waits 2 s then cuts for 0.5 s
+  moves at correspondingly different speeds; segments are never normalized.
+- Curve = **centripetal Catmull-Rom** with per-segment time clamping, so players never
+  move backwards in time and the path does not overshoot the keyframes.
+- If `disc.states` says an entity holds the disc, the disc is drawn at that entity's
+  interpolated position. Otherwise interpolate `disc.flight` with a loft of `arc`.
+
+---
+
+## 4. Loader behavior (`normalize`)
+
+The loader treats every file as hostile input. It never throws on a fixable problem —
+it fixes, and reports what it fixed.
+
+| Situation | Behavior |
+|---|---|
+| Not an object / not JSON / wrong `format` | `GltError`, no play |
+| `version` > known | `GltError` ("saved by a newer version") |
+| Unknown `field.layout` | `GltError` (cannot draw it) |
+| `duration` out of range | clamp + warning |
+| Unknown top-level key | dropped + warning |
+| Entity id malformed or duplicated | entity dropped + warning |
+| Missing/absent `team` | `"O"` + warning |
+| `start` / waypoint off-field | moved inside by 0.5 yd + warning |
+| Non-finite coordinate | waypoint dropped + warning |
+| Duplicate waypoint `t` | last one wins + warning |
+| Unsorted waypoints | sorted |
+| `disc.states` references a missing player | treated as in flight + warning |
+| First `disc.states` entry after `t = 0` | extended backwards to `t = 0` |
+| No `disc` at all | disc starts with the first O player |
+
+Hard caps: 20 entities, 200 waypoints per entity, 400 disc states, 80-char name,
+4-char label, 280-char text fields, field 10–200 yd per side.
+
+### Output
+
+`serialize(play, { pretty })` emits keys in a fixed order with numbers rounded to 2
+decimals, so **the same play always produces byte-identical output** — the example
+play is ~1.1 KB compact. That determinism is what makes the share-link hash and the
+"same play ⇒ same GIF" guarantee possible.
+
+---
+
+## 5. API
+
+```js
+import {
+  FORMAT, VERSION, LIMITS, GltError,
+  createPlay, normalize, serialize, parse, validate,
+} from './format.js';
+import { getLayout, fieldRef, clampToField, isInsideField, zoneAt, LAYOUT_IDS } from './field.js';
+```
+
+- `parse(text) → { play, warnings }` — throws `GltError` on unusable files.
+- `normalize(obj) → { play, warnings }` — same, from an object.
+- `serialize(play, { pretty }) → string` — deterministic JSON.
+- `validate(any) → { ok, errors, warnings, play }` — never throws.
+- `createPlay(name) → play` — 4v4 default lineup on the rect layout.
+
+`format.js` and `field.js` are DOM-free ES modules, so the same code runs in the page
+and under `node --test`.
+
+---
+
+## 6. Testing
+
+```bash
+cd goalty-plays && node --test test/
+```
+
+Milestone 0 acceptance: [`examples/clear-side-pick-and-roll.glt`](examples/clear-side-pick-and-roll.glt)
+is hand-written, loads with **zero** warnings, round-trips through
+`serialize → parse` with `deepEqual` equality, and repeated re-serialization is
+byte-stable.

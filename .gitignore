@@ -1,1 +1,23 @@
 sudoku_demo.mp4
+
+# OS cruft
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Node — goalty-plays has no runtime deps and no build step; tests run on bare node.
+# Patterns are unanchored so they also cover goalty-plays/node_modules/.
+node_modules/
+npm-debug.log*
+yarn-error.log*
+*.glt
+
+# Local scratch / export dumps (never a play file: those are .glt and are committed)
+*.tmp
+*.log

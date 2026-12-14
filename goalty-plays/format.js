@@ -1,0 +1,414 @@
+/**
+ * Goalty Playmaker — .glt play file format (Milestone 0)
+ *
+ * Pure data: validate / normalize / serialize / parse. No DOM, no globals, so the
+ * exact same code runs in the page and under `node --test`.
+ *
+ * A play is a plain object (see FORMAT.md). Everything the renderer needs is here:
+ * field reference, duration, entities with start + timed waypoints, and the disc's
+ * ownership timeline plus its airborne path.
+ */
+
+import { LAYOUT_IDS, UNITS, clampToField, fieldRef, getLayout } from './field.js';
+
+export const FORMAT = 'goaltimate-play';
+export const VERSION = 1;
+
+export const LIMITS = Object.freeze({
+  entities: 20,
+  waypoints: 200,
+  discStates: 400,
+  durationMin: 0.1,
+  durationMax: 30,
+  nameChars: 80,
+  labelChars: 4,
+  textChars: 280,
+  margin: 0.5, // yards kept between an entity and the field edge
+  defaultDuration: 10,
+  defaultArc: 1.2,
+});
+
+const TEAMS = ['O', 'D'];
+const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,15}$/;
+const KNOWN_TOP = ['format', 'version', 'name', 'meta', 'field', 'duration', 'entities', 'disc'];
+
+export class GltError extends Error {
+  constructor(message, problems = []) {
+    super(message);
+    this.name = 'GltError';
+    this.problems = problems;
+  }
+}
+
+/* ------------------------------------------------------------------ numbers */
+
+const r2 = (v) => Math.round(v * 100) / 100;
+const r1 = (v) => Math.round(v * 10) / 10;
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+/* ------------------------------------------------------------------- create */
+
+/** A ready-to-edit 4v4 play on the rect layout. */
+export function createPlay(name = 'Untitled play') {
+  const layout = getLayout('usa-4v4-rect');
+  const cy = layout.width / 2;
+  const entities = [
+    { id: 'o1', team: 'O', label: '1', start: [8, cy], facing: 0, waypoints: [] },
+    { id: 'o2', team: 'O', label: '2', start: [6, cy - 6], facing: 0, waypoints: [] },
+    { id: 'o3', team: 'O', label: '3', start: [18, cy - 7], facing: 0, waypoints: [] },
+    { id: 'o4', team: 'O', label: '4', start: [18, cy + 7], facing: 0, waypoints: [] },
+    { id: 'd1', team: 'D', label: '1', start: [11, cy], facing: 180, waypoints: [] },
+    { id: 'd2', team: 'D', label: '2', start: [9, cy - 6], facing: 180, waypoints: [] },
+    { id: 'd3', team: 'D', label: '3', start: [21, cy - 8], facing: 180, waypoints: [] },
+    { id: 'd4', team: 'D', label: '4', start: [21, cy + 8], facing: 180, waypoints: [] },
+  ];
+  return normalize({
+    format: FORMAT,
+    version: VERSION,
+    name,
+    field: fieldRef('usa-4v4-rect'),
+    duration: LIMITS.defaultDuration,
+    entities,
+    disc: { states: [[0, 'o1']], flight: [], arc: LIMITS.defaultArc },
+  }).play;
+}
+
+/* -------------------------------------------------------------- normalize */
+
+/**
+ * Coerce anything into a valid play.
+ * Never throws on fixable problems: clamps, drops, sorts, and reports `warnings`.
+ * Throws GltError only when the document is not a usable play at all.
+ */
+export function normalize(input) {
+  const warnings = [];
+  const warn = (msg) => warnings.push(msg);
+
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new GltError('Not a play file: expected a JSON object.');
+  }
+  if (input.format !== FORMAT) {
+    throw new GltError(
+      `Not a Goalty Playmaker file (format was ${JSON.stringify(input.format ?? null)}, expected "${FORMAT}").`,
+    );
+  }
+  const version = input.version;
+  if (!Number.isInteger(version) || version < 1) {
+    throw new GltError(`Missing or invalid "version" (got ${JSON.stringify(version ?? null)}).`);
+  }
+  if (version > VERSION) {
+    throw new GltError(
+      `This play was saved by a newer version (file v${version}, this build reads v${VERSION}).`,
+    );
+  }
+  for (const key of Object.keys(input)) {
+    if (!KNOWN_TOP.includes(key)) warn(`Ignored unknown top-level key "${key}".`);
+  }
+
+  // --- field -------------------------------------------------------------
+  const rawField = isObject(input.field) ? input.field : {};
+  let layoutId = rawField.layout;
+  if (!LAYOUT_IDS.includes(layoutId)) {
+    if (layoutId === undefined) {
+      layoutId = LAYOUT_IDS[0];
+      warn(`No field layout given; using "${layoutId}".`);
+    } else {
+      throw new GltError(
+        `Unknown field layout ${JSON.stringify(layoutId)}. This build supports: ${LAYOUT_IDS.join(', ')}.`,
+      );
+    }
+  }
+  const base = getLayout(layoutId);
+  const field = fieldRef(
+    layoutId,
+    {
+      length: bounded(rawField.length, 10, 200, base.length, 'field.length', warn),
+      width: bounded(rawField.width, 10, 200, base.width, 'field.width', warn),
+    },
+  );
+  if (rawField.units !== undefined && rawField.units !== UNITS) {
+    warn(`Field units ${JSON.stringify(rawField.units)} ignored; all coordinates are in ${UNITS}.`);
+  }
+  // Effective layout: base geometry, resized to the play's own dimensions.
+  const layout = layoutFor(field);
+
+  // --- scalars -----------------------------------------------------------
+  const duration = bounded(
+    input.duration,
+    LIMITS.durationMin,
+    LIMITS.durationMax,
+    LIMITS.defaultDuration,
+    'duration',
+    warn,
+  );
+
+  let name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name) name = 'Untitled play';
+  if (name.length > LIMITS.nameChars) {
+    name = name.slice(0, LIMITS.nameChars);
+    warn(`Play name truncated to ${LIMITS.nameChars} characters.`);
+  }
+
+  const meta = {};
+  if (isObject(input.meta)) {
+    for (const k of ['author', 'notes', 'created']) {
+      if (typeof input.meta[k] === 'string' && input.meta[k].trim()) {
+        meta[k] = input.meta[k].trim().slice(0, LIMITS.textChars);
+      }
+    }
+  }
+
+  // --- entities ----------------------------------------------------------
+  const rawEntities = Array.isArray(input.entities) ? input.entities : [];
+  if (!Array.isArray(input.entities)) warn('No "entities" array; starting with an empty field.');
+
+  const entities = [];
+  const ids = new Set();
+  const seenIds = new Set();
+  let autoLabel = 0;
+
+  for (const [i, raw] of rawEntities.entries()) {
+    if (entities.length >= LIMITS.entities) {
+      warn(`Entity limit (${LIMITS.entities}) reached; dropped the rest.`);
+      break;
+    }
+    if (!isObject(raw)) {
+      warn(`entities[${i}] is not an object; dropped.`);
+      continue;
+    }
+    let id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!ID_RE.test(id)) {
+      warn(`entities[${i}] has an invalid id (${JSON.stringify(raw.id ?? null)}); dropped.`);
+      continue;
+    }
+    if (seenIds.has(id)) {
+      warn(`Duplicate entity id "${id}" dropped.`);
+      continue;
+    }
+
+    let team = raw.team;
+    if (!TEAMS.includes(team)) {
+      team = 'O';
+      warn(`entities[${i}] ("${id}") had no valid team; defaulted to O.`);
+    }
+    autoLabel += 1;
+    let label = typeof raw.label === 'string' ? raw.label.trim() : String(raw.label ?? '');
+    if (!label) label = String(autoLabel);
+    if (label.length > LIMITS.labelChars) label = label.slice(0, LIMITS.labelChars);
+
+    const start = pointInLayout(layout, raw.start, warn, `entities[${i}] ("${id}") start`) || [
+      r2(layout.center[0]),
+      r2(layout.center[1]),
+    ];
+
+    const facing = isNum(raw.facing) ? r1(((raw.facing % 360) + 360) % 360) : 0;
+
+    const waypoints = normalizeWaypoints(raw.waypoints, duration, layout, warn, id);
+
+    seenIds.add(id);
+    entities.push({ id, team, label, start, facing, waypoints });
+    ids.add(id);
+  }
+
+  if (!entities.length) {
+    warn('Play has no players.');
+  }
+
+  // --- disc --------------------------------------------------------------
+  const rawDisc = isObject(input.disc) ? input.disc : {};
+  const firstOffense = entities.find((e) => e.team === 'O');
+  const disc = {
+    states: normalizeStates(rawDisc.states, entities, duration, firstOffense?.id ?? null, warn),
+    flight: normalizeWaypoints(rawDisc.flight, duration, layout, warn, 'disc.flight'),
+    arc: bounded(rawDisc.arc, 0, 10, LIMITS.defaultArc, 'disc.arc', warn),
+  };
+
+  const play = {
+    format: FORMAT,
+    version: VERSION,
+    name,
+    ...(Object.keys(meta).length ? { meta } : {}),
+    field,
+    duration: r2(duration),
+    entities,
+    disc,
+  };
+  return { play, warnings };
+}
+
+function normalizeWaypoints(raw, duration, layout, warn, owner) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    warn(`${owner}: waypoints is not an array; ignored.`);
+    return [];
+  }
+  const byTime = new Map();
+  for (const [i, entry] of raw.entries()) {
+    const t = Array.isArray(entry) ? entry[0] : isObject(entry) ? entry.t : undefined;
+    const x = Array.isArray(entry) ? entry[1] : isObject(entry) ? entry.x : undefined;
+    const y = Array.isArray(entry) ? entry[2] : isObject(entry) ? entry.y : undefined;
+    if (!isNum(t) || !isNum(x) || !isNum(y)) {
+      warn(`${owner}: waypoint ${i} is malformed (need [t, x, y]); dropped.`);
+      continue;
+    }
+    const tt = r2(clamp(t, 0, duration));
+    if (tt !== r2(t)) warn(`${owner}: waypoint at t=${r2(t)} clamped to ${tt}.`);
+    const p = pointInLayout(layout, [x, y], warn, `${owner}: waypoint ${i}`);
+    if (!p) continue;
+    if (byTime.has(tt)) warn(`${owner}: two waypoints at t=${tt}; kept the last.`);
+    byTime.set(tt, [tt, p[0], p[1]]);
+  }
+  const out = [...byTime.values()].sort((a, b) => a[0] - b[0]);
+  if (out.length > LIMITS.waypoints) {
+    warn(`${owner}: ${out.length} waypoints exceeds the ${LIMITS.waypoints} cap; extras dropped.`);
+    out.length = LIMITS.waypoints;
+  }
+  return out;
+}
+
+function normalizeStates(raw, entities, duration, fallbackId, warn) {
+  const ids = new Set(entities.map((e) => e.id));
+  const byTime = new Map();
+
+  if (raw === undefined || raw === null) {
+    return fallbackId ? [[0, fallbackId]] : [];
+  }
+  if (!Array.isArray(raw)) {
+    warn('disc.states is not an array; using a single holder.');
+    return fallbackId ? [[0, fallbackId]] : [];
+  }
+  for (const [i, entry] of raw.entries()) {
+    const t = Array.isArray(entry) ? entry[0] : isObject(entry) ? entry.t : undefined;
+    const who = Array.isArray(entry) ? entry[1] : isObject(entry) ? entry.by : undefined;
+    if (!isNum(t)) {
+      warn(`disc.states[${i}] has no valid time; dropped.`);
+      continue;
+    }
+    let owner = null;
+    if (typeof who === 'string' && who) {
+      if (ids.has(who)) owner = who;
+      else warn(`disc.states[${i}] refers to unknown player "${who}"; treated as in flight.`);
+    }
+    const tt = r2(clamp(t, 0, duration));
+    byTime.set(tt, [tt, owner]);
+  }
+  const out = [...byTime.values()].sort((a, b) => a[0] - b[0]);
+  if (!out.length) return fallbackId ? [[0, fallbackId]] : [];
+  if (out[0][0] > 0) out.unshift([0, out[0][1]]);
+  if (out.length > LIMITS.discStates) out.length = LIMITS.discStates;
+  return out;
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+function isObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function bounded(v, lo, hi, fallback, label, warn) {
+  if (v === undefined || v === null) return fallback;
+  if (!isNum(v)) {
+    warn(`${label} is not a number; using ${fallback}.`);
+    return fallback;
+  }
+  const c = clamp(v, lo, hi);
+  if (r2(c) !== r2(v)) warn(`${label} clamped from ${r2(v)} to ${r2(c)}.`);
+  return c;
+}
+
+function pointInLayout(layout, raw, warn, label) {
+  if (!Array.isArray(raw) || raw.length < 2 || !isNum(raw[0]) || !isNum(raw[1])) {
+    warn(`${label} has invalid coordinates; skipped.`);
+    return null;
+  }
+  const [x, y] = clampToField(layout, [raw[0], raw[1]], LIMITS.margin);
+  if (r2(x) !== r2(raw[0]) || r2(y) !== r2(raw[1])) {
+    warn(`${label} moved inside the field (${r2(raw[0])}, ${r2(raw[1])}) -> (${x}, ${y}).`);
+  }
+  return [x, y];
+}
+
+/** Base layout geometry with the play's own length/width applied. */
+function layoutFor(field) {
+  const base = getLayout(field.layout);
+  if (base.length === field.length && base.width === field.width) return base;
+  // Re-derive with resized bounds (leagues vary by a couple of yards).
+  const scaled = { ...base, length: field.length, width: field.width };
+  const kx = field.length / base.length;
+  const ky = field.width / base.width;
+  return {
+    ...scaled,
+    bounds: {
+      x0: 0,
+      y0: 0,
+      x1: field.length,
+      y1: field.width,
+      ...(base.shape === 'circle'
+        ? { cx: field.length / 2, cy: field.width / 2, r: Math.min(field.length, field.width) / 2 }
+        : {}),
+    },
+    center: [field.length / 2, field.width / 2],
+    clearLineX: base.clearLineX * kx,
+    goalLineX: base.goalLineX * kx,
+    brick: [base.brick[0] * kx, base.brick[1] * ky],
+    reverseBrick: [base.reverseBrick[0] * kx, base.reverseBrick[1] * ky],
+    hoopPosts: base.hoopPosts.map(([x, y]) => [x * kx, y * ky]),
+  };
+}
+
+/* --------------------------------------------------------------- serialize */
+
+/** Deterministic, compact JSON. Same play always serializes to the same bytes. */
+export function serialize(play, { pretty = false } = {}) {
+  const { play: p } = normalize(play);
+  const out = {
+    format: FORMAT,
+    version: VERSION,
+    name: p.name,
+    ...(p.meta ? { meta: p.meta } : {}),
+    field: { layout: p.field.layout, length: r2(p.field.length), width: r2(p.field.width), units: UNITS },
+    duration: r2(p.duration),
+    entities: p.entities.map((e) => ({
+      id: e.id,
+      team: e.team,
+      label: e.label,
+      start: [r2(e.start[0]), r2(e.start[1])],
+      facing: r1(e.facing),
+      waypoints: e.waypoints.map(([t, x, y]) => [r2(t), r2(x), r2(y)]),
+    })),
+    disc: {
+      states: p.disc.states.map(([t, id]) => [r2(t), id]),
+      flight: p.disc.flight.map(([t, x, y]) => [r2(t), r2(x), r2(y)]),
+      arc: r2(p.disc.arc),
+    },
+  };
+  return JSON.stringify(out, null, pretty ? 2 : 0);
+}
+
+/** Parse file text into `{ play, warnings }`. Throws GltError with a readable message. */
+export function parse(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new GltError('Empty file.');
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    throw new GltError(`Not valid JSON: ${err.message}`, [err.message]);
+  }
+  return normalize(data);
+}
+
+/** Validate without throwing. Returns `{ ok, errors, warnings, play }`. */
+export function validate(data) {
+  try {
+    const { play, warnings } = normalize(data);
+    return { ok: true, errors: [], warnings, play };
+  } catch (err) {
+    if (err instanceof GltError) {
+      return { ok: false, errors: [err.message, ...err.problems], warnings: [], play: null };
+    }
+    throw err;
+  }
+}

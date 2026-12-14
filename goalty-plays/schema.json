@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://connorcoale.com/goalty-plays/schema.json",
+  "title": "Goalty Playmaker play (.glt)",
+  "description": "A Goaltimate set play: field reference, playback duration, players with start positions and timed waypoints, and the disc's ownership timeline plus airborne path. All coordinates are in yards with the origin at the clearing-end corner of the field and +x toward the goal.",
+  "type": "object",
+  "required": ["format", "version", "name", "field", "duration", "entities", "disc"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "description": "Magic string. Used to sniff .glt content regardless of file extension.",
+      "const": "goaltimate-play"
+    },
+    "version": {
+      "description": "Schema version. Readers reject versions newer than they understand.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "author": { "type": "string", "maxLength": 280 },
+        "notes": { "type": "string", "maxLength": 280 },
+        "created": { "type": "string", "maxLength": 280 }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["layout", "length", "width", "units"],
+      "additionalProperties": false,
+      "properties": {
+        "layout": {
+          "description": "Field geometry to draw. League variants are new layout ids, not new files.",
+          "enum": ["usa-4v4-rect", "traditional-circle"]
+        },
+        "length": { "type": "number", "minimum": 10, "maximum": 200 },
+        "width": { "type": "number", "minimum": 10, "maximum": 200 },
+        "units": { "const": "yd" }
+      }
+    },
+    "duration": {
+      "description": "Playback length in seconds. Waypoint times are absolute seconds in [0, duration].",
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 30,
+      "default": 10
+    },
+    "entities": {
+      "description": "Players. Position at time t is the interpolation of start + waypoints (held constant outside the keyframe range).",
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/entity" }
+    },
+    "disc": { "$ref": "#/$defs/disc" }
+  },
+  "$defs": {
+    "point": {
+      "description": "[x, y] in yards, origin at the clearing-end corner, +x toward the goal.",
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "waypoint": {
+      "description": "[t, x, y]: the entity is at (x, y) at time t seconds. Sorted by t; one waypoint per time.",
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": 0, "maximum": 30 },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "entity": {
+      "type": "object",
+      "required": ["id", "team", "label", "start", "facing", "waypoints"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Stable reference used by disc.states.",
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,15}$"
+        },
+        "team": { "enum": ["O", "D"] },
+        "label": { "type": "string", "maxLength": 4 },
+        "start": { "$ref": "#/$defs/point" },
+        "facing": {
+          "description": "Degrees, clockwise from +x. Used for the direction arrow.",
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 360
+        },
+        "waypoints": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/waypoint" }
+        }
+      }
+    },
+    "disc": {
+      "type": "object",
+      "required": ["states", "flight", "arc"],
+      "additionalProperties": false,
+      "properties": {
+        "states": {
+          "description": "Ownership timeline as [t, entityId | null]. null means the disc is in flight. The first entry is extended backwards to t = 0.",
+          "type": "array",
+          "maxItems": 400,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              { "type": "number", "minimum": 0, "maximum": 30 },
+              { "type": ["string", "null"] }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "flight": {
+          "description": "Airborne path keyframes. Only meaningful while states says the disc is loose.",
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/waypoint" }
+        },
+        "arc": {
+          "description": "Peak loft of a thrown disc, in yards. 0 = flat.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1.2
+        }
+      }
+    }
+  }
+}
