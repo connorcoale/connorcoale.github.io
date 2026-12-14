@@ -1122,10 +1122,10 @@ body[data-drag-cursor='crop'] * {
 
 /* --- too-narrow guard --------------------------------------------------- */
 
-/* Full-screen scrim over the whole app while the window is below the usable width. It is
-   the one thing left on screen, so the message cannot be missed and the broken controls
-   behind it cannot be clicked. */
-.tiny-guard {
+/* Full-screen scrim over the whole app while it is blocked (mobile browser, or a window
+   below the usable width). It is the one thing left on screen, so the message cannot be
+   missed and the broken controls behind it cannot be clicked. */
+.guard {
   position: fixed;
   inset: 0;
   z-index: 9999;
@@ -1135,11 +1135,11 @@ body[data-drag-cursor='crop'] * {
   background: rgba(15, 23, 42, 0.72);
 }
 
-.tiny-guard[hidden] {
+.guard[hidden] {
   display: none;
 }
 
-.tiny-guard-card {
+.guard-card {
   max-width: 30rem;
   padding: 1.6rem 1.8rem;
   border-radius: 0.8rem;
@@ -1148,14 +1148,14 @@ body[data-drag-cursor='crop'] * {
   text-align: center;
 }
 
-.tiny-guard-title {
+.guard-title {
   margin: 0 0 0.6rem;
   font-size: 1.5rem;
   font-weight: 700;
   color: var(--ink);
 }
 
-.tiny-guard-card p {
+.guard-card p {
   margin: 0;
   font-size: 1.05rem;
   line-height: 1.45;

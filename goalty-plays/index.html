@@ -13,14 +13,23 @@
   </head>
   <body>
     <!--
-      Hard floor for narrow windows: below about half the screen's width the controls no
-      longer have room to sit beside the field without overlapping it, so the app blocks
-      itself with a single clear message instead of rendering a broken layout.
-      playmaker.js toggles this guard.
+      Full-screen guards, toggled by playmaker.js:
+        - #mobileGuard blocks phones/tablets outright (the app needs a fine pointer and a
+          full keyboard).
+        - #tinyGuard blocks windows below about half the physical screen's width, where the
+          controls no longer fit beside the field.
     -->
-    <div class="tiny-guard" id="tinyGuard" role="alertdialog" aria-modal="true" aria-labelledby="tinyGuardTitle" hidden>
-      <div class="tiny-guard-card">
-        <h2 class="tiny-guard-title" id="tinyGuardTitle">Window too small</h2>
+    <div class="guard" id="mobileGuard" role="alertdialog" aria-modal="true" aria-labelledby="mobileGuardTitle" hidden>
+      <div class="guard-card">
+        <h2 class="guard-title" id="mobileGuardTitle">Desktop browser required</h2>
+        <p>This playmaker is built for a desktop browser with a mouse or trackpad.
+           Please open it on a computer to keep building.</p>
+      </div>
+    </div>
+
+    <div class="guard" id="tinyGuard" role="alertdialog" aria-modal="true" aria-labelledby="tinyGuardTitle" hidden>
+      <div class="guard-card">
+        <h2 class="guard-title" id="tinyGuardTitle">Window too small</h2>
         <p>This playmaker needs a wider browser window to lay out the field and controls.
            Please widen the window to keep building.</p>
       </div>

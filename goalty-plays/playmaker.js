@@ -66,6 +66,7 @@ const gifPostPadInput = document.getElementById('gifPostPadInput');
 const nameOverlay = document.getElementById('nameOverlay');
 const hoverNotice = document.getElementById('hoverNotice');
 const hoverNotify = document.getElementById('hoverNotify');
+const mobileGuard = document.getElementById('mobileGuard');
 const tinyGuard = document.getElementById('tinyGuard');
 
 /** Slider bounds for player size, and the default. */
@@ -600,24 +601,43 @@ const RAIL_MIN = 190;
 // because its position literally depends on where the sideline falls on screen (which moves
 // with zoom).
 
+/**
+ * Mobile browsers (phones and tablets) are not supported: the app's pointer-and-keyboard
+ * interaction model and desktop layout both assume a fine pointer. The UA match catches
+ * phones and Android tablets; iPadOS 13+ reports a desktop Mac UA, so a Mac UA with a
+ * touchscreen is also treated as mobile.
+ */
+function isMobileBrowser() {
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini|BlackBerry|webOS|Silk/i.test(ua)) return true;
+  if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1) return true;
+  // A touch-only pointer means no mouse/trackpad, even if the UA lies (desktop-site mode);
+  // touchscreen laptops keep a fine pointer, so they stay allowed.
+  if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
+  return false;
+}
+
 // Below this fraction of the physical screen's width the controls can no longer be laid out
-// without covering the field, so a full-screen guard blocks the app (see syncTinyGuard).
+// without covering the field, so a full-screen guard blocks the app.
 const TINY_SCREEN_FRACTION = 0.5;
 const TINY_MIN_PX = 420;
 
 /**
- * Hard floor: below about half the physical screen's width the GUI cannot be laid out
- * without the panels covering the field, so show the full-screen "window too small" guard
- * and hide it again as soon as the window is wide enough.
+ * Full-screen guards, mutually exclusive:
+ *   - mobile: the browser itself is a phone/tablet, so the app is blocked outright.
+ *   - tiny: the window is below about half the physical screen's width.
+ * The mobile guard wins because a phone is never fixed by resizing the window.
  */
-function syncTinyGuard() {
+function syncGuards() {
+  const mobile = isMobileBrowser();
   const limit = Math.max(TINY_MIN_PX, Math.round(window.screen.availWidth * TINY_SCREEN_FRACTION));
   const tooNarrow = window.innerWidth < limit;
-  if (tinyGuard) tinyGuard.hidden = !tooNarrow;
+  if (mobileGuard) mobileGuard.hidden = !mobile;
+  if (tinyGuard) tinyGuard.hidden = mobile || !tooNarrow;
 }
 
 function sizeRail() {
-  syncTinyGuard();
+  syncGuards();
 
   // The board's own box is not the field: it is whatever the viewBox aspect makes it, and it
   // is full-width when zoomed. What the rail must clear is the drawn pitch, so take the four
