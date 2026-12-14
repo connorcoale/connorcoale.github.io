@@ -12,6 +12,20 @@
     <link rel="stylesheet" href="playmaker.css" />
   </head>
   <body>
+    <!--
+      Hard floor for narrow windows: below about half the screen's width the controls no
+      longer have room to sit beside the field without overlapping it, so the app blocks
+      itself with a single clear message instead of rendering a broken layout.
+      playmaker.js toggles this guard.
+    -->
+    <div class="tiny-guard" id="tinyGuard" role="alertdialog" aria-modal="true" aria-labelledby="tinyGuardTitle" hidden>
+      <div class="tiny-guard-card">
+        <h2 class="tiny-guard-title" id="tinyGuardTitle">Window too small</h2>
+        <p>This playmaker needs a wider browser window to lay out the field and controls.
+           Please widen the window to keep building.</p>
+      </div>
+    </div>
+
     <div class="app">
       <!-- No title bar, no footer: the field is the page. Controls float over empty
            space so nothing eats into the board's zoom.
@@ -19,15 +33,27 @@
            this bar is the *mode* (setup/build), the orbit point, and Reset. The controls that
            only change how the drawing looks sit in their own dock at the bottom right. -->
       <div class="toolbar" role="group" aria-label="Play controls">
-        <!-- A two-way switch, both sides always on screen: the mode you are in is filled and
-             the one you are not is still readable, so the choice is never hidden behind the
-             word for its opposite. -->
-        <div class="switch" id="modeSwitch" role="group" aria-label="Play mode">
-          <button type="button" class="seg" data-mode="place" aria-pressed="true">
-            Setup play
-          </button>
-          <button type="button" class="seg" data-mode="build" aria-pressed="false">
-            Build play
+        <div class="toolbar-top">
+          <!-- A two-way switch, both sides always on screen: the mode you are in is filled and
+               the one you are not is still readable, so the choice is never hidden behind the
+               word for its opposite. -->
+          <div class="switch" id="modeSwitch" role="group" aria-label="Play mode">
+            <button type="button" class="seg" data-mode="place" aria-pressed="true">
+              Setup play
+            </button>
+            <button type="button" class="seg" data-mode="build" aria-pressed="false">
+              Build play
+            </button>
+          </div>
+          <button
+            id="resetBtn"
+            type="button"
+            class="btn ghost"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="resetMenu"
+          >
+            Reset
           </button>
         </div>
         <div class="orbit" id="orbitGroup" role="group" aria-label="Defender orbits">
@@ -42,16 +68,6 @@
             Reverse brick
           </button>
         </div>
-        <button
-          id="resetBtn"
-          type="button"
-          class="btn ghost"
-          aria-haspopup="menu"
-          aria-expanded="false"
-          aria-controls="resetMenu"
-        >
-          Reset
-        </button>
       </div>
 
       <!--
@@ -136,6 +152,40 @@
             spellcheck="false"
           />
           <button id="gifExportBtn" type="button" class="btn">Save GIF</button>
+        </div>
+        <div class="gif-row">
+          <label class="gif-label" for="gifPrePadInput">Pre-play pad</label>
+          <span class="gif-pad-wrap">
+            <input
+              id="gifPrePadInput"
+              class="gif-pad"
+              type="text"
+              inputmode="decimal"
+              maxlength="3"
+              value="0.3"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Pre-play pad in seconds, 0 to 5"
+            />
+            <span class="gif-unit">s</span>
+          </span>
+        </div>
+        <div class="gif-row">
+          <label class="gif-label" for="gifPostPadInput">Post-play pad</label>
+          <span class="gif-pad-wrap">
+            <input
+              id="gifPostPadInput"
+              class="gif-pad"
+              type="text"
+              inputmode="decimal"
+              maxlength="3"
+              value="0.3"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Post-play pad in seconds, 0 to 5"
+            />
+            <span class="gif-unit">s</span>
+          </span>
         </div>
         <label class="gif-check">
           <input id="gifOverlayCheck" type="checkbox" autocomplete="off" />

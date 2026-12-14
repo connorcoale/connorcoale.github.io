@@ -61,9 +61,12 @@ const gifPanel = document.getElementById('gifPanel');
 const gifNameInput = document.getElementById('gifNameInput');
 const gifOverlayCheck = document.getElementById('gifOverlayCheck');
 const gifExportBtn = document.getElementById('gifExportBtn');
+const gifPrePadInput = document.getElementById('gifPrePadInput');
+const gifPostPadInput = document.getElementById('gifPostPadInput');
 const nameOverlay = document.getElementById('nameOverlay');
 const hoverNotice = document.getElementById('hoverNotice');
 const hoverNotify = document.getElementById('hoverNotify');
+const tinyGuard = document.getElementById('tinyGuard');
 
 /** Slider bounds for player size, and the default. */
 const SCALE_MIN = 0.3;
@@ -587,7 +590,35 @@ function buildRailRows() {
  */
 const RAIL_MIN = 190;
 
+// The toolbar wraps to two rows exactly when a single row would overlap the field: it is
+// anchored to the top-right, so it stays on one line until its left edge reaches the field's
+// right sideline, then drops the orbit controls to a second row. This is measured, not a
+// fixed pixel breakpoint, because the sideline moves with the zoom and the toolbar's own
+// width depends on the label scale.
+
+// The GIF panel's squeeze/stack is likewise measured from the field gap in sizeRail(),
+// because its position literally depends on where the sideline falls on screen (which moves
+// with zoom).
+
+// Below this fraction of the physical screen's width the controls can no longer be laid out
+// without covering the field, so a full-screen guard blocks the app (see syncTinyGuard).
+const TINY_SCREEN_FRACTION = 0.5;
+const TINY_MIN_PX = 420;
+
+/**
+ * Hard floor: below about half the physical screen's width the GUI cannot be laid out
+ * without the panels covering the field, so show the full-screen "window too small" guard
+ * and hide it again as soon as the window is wide enough.
+ */
+function syncTinyGuard() {
+  const limit = Math.max(TINY_MIN_PX, Math.round(window.screen.availWidth * TINY_SCREEN_FRACTION));
+  const tooNarrow = window.innerWidth < limit;
+  if (tinyGuard) tinyGuard.hidden = !tooNarrow;
+}
+
 function sizeRail() {
+  syncTinyGuard();
+
   // The board's own box is not the field: it is whatever the viewBox aspect makes it, and it
   // is full-width when zoomed. What the rail must clear is the drawn pitch, so take the four
   // corners of the field through the scene's transform — correct under the crop, the margin
@@ -606,43 +637,95 @@ function sizeRail() {
       right = Math.max(right, ctm.a * x + ctm.c * y + ctm.e);
     }
   }
+  // Decide whether the toolbar wraps BEFORE reading its bottom for the rail clearance: a
+  // wrapped toolbar is taller, so the rail must sit below the final state, not the old one.
+  const toolbarEl = document.querySelector('.toolbar');
+  const prevWidth = toolbarEl.style.width;
+  const prevMax = toolbarEl.style.maxWidth;
+  const prevDir = toolbarEl.style.flexDirection;
+  const prevWrap = toolbarEl.style.flexWrap;
+  toolbarEl.style.width = 'max-content';
+  toolbarEl.style.maxWidth = 'none';
+  toolbarEl.style.flexDirection = 'row';
+  toolbarEl.style.flexWrap = 'nowrap';
+  const singleRowWidth = toolbarEl.getBoundingClientRect().width;
+  toolbarEl.style.width = prevWidth;
+  toolbarEl.style.maxWidth = prevMax;
+  toolbarEl.style.flexDirection = prevDir;
+  toolbarEl.style.flexWrap = prevWrap;
+  // The toolbar's right edge sits 8px (0.5rem) from the window edge; wrap as soon as the
+  // single row would reach within 8px of the field's right sideline.
+  const toolbarRoom = window.innerWidth - 8 - 8 - right;
+  document.body.classList.toggle('is-narrow', singleRowWidth > toolbarRoom);
+
   const free = Math.round(window.innerWidth - right - 10 - 8);
   if (free >= RAIL_MIN) rail.style.width = `${free}px`;
   else rail.style.removeProperty('width');
   // Sit under the toolbar rather than at a guessed offset. The toolbar wraps to as many rows
   // as the buttons need, and 50% larger labels change that count, so the only stable answer
   // is to measure it: the panel may never cover a control.
-  const tools = document.querySelector('.toolbar').getBoundingClientRect();
+  const tools = toolbarEl.getBoundingClientRect();
   const top = Math.max(52, Math.round(tools.bottom + 8));
   rail.style.top = `${top}px`;
-  // The dock is at the bottom right, and the rail hangs from the top of the same column, so
-  // publish its height for anything that has to clear it (the flash chip) and cap the rail so
-  // a short window scrolls the lanes instead of stacking them on top of the size slider.
   const dock = viewDock.getBoundingClientRect();
-  document.documentElement.style.setProperty('--dock-h', `${Math.round(dock.height + 8)}px`);
-  const room = Math.round(dock.top - top - 10);
-  rail.style.maxHeight = dock.height ? `${Math.max(140, room)}px` : '';
-  rail.classList.toggle('is-tight', dock.height > 0 && room < rail.scrollHeight);
 
-  // The GIF panel belongs to the same bottom-right cluster: its left edge hugs the field's
-  // right sideline and its right edge stops short of the dock. When the window is too narrow
-  // for both, it keeps a fixed readable width and floats left of the dock instead of being
-  // crushed between the two.
+  // The GIF panel belongs to the same bottom-right cluster. Its first preference is always
+  // the field's right sideline at a fixed ~3:1 shape. When the gap to the dock can no longer
+  // hold that, it *squeezes* — it shrinks but stays against the sideline — down to its
+  // natural minimum width. Only when even that minimum cannot fit do the dock and panel
+  // stack into a column. The thresholds come from the measured gap, not a fixed window
+  // width, because the sideline moves with zoom.
+  let stacked = false;
   if (gifPanel) {
+    // Force the panel to its stylesheet min-width and read how wide the widest row really
+    // needs to be: anything narrower would push the Save GIF button out of the panel, which
+    // is the overlap the squeeze must avoid.
+    gifPanel.style.width = '200px';
+    const squeezeMin = Math.max(200, Math.round(gifPanel.scrollWidth));
+    // Clear the width again so the panel returns to its natural height for the 3:1 target.
+    gifPanel.style.width = '';
+    const target = Math.round(gifPanel.getBoundingClientRect().height * 3);
+
     const gap = 10;
     const fieldEdge = Math.round(right + gap);
-    const dockLeft = Math.round(dock.left - gap);
-    const panelWidth = dockLeft - fieldEdge;
-    if (panelWidth >= 200) {
+    const available = Math.round(dock.left - gap) - fieldEdge;
+
+    if (available >= target) {
+      // Wide: the full 3:1 panel fits beside the sideline.
+      viewDock.style.removeProperty('bottom');
+      gifPanel.style.removeProperty('right');
+      gifPanel.style.removeProperty('bottom');
       gifPanel.style.left = `${fieldEdge}px`;
-      gifPanel.style.width = `${panelWidth}px`;
-      gifPanel.classList.remove('is-compact');
+      gifPanel.style.width = `${target}px`;
+    } else if (available >= squeezeMin) {
+      // Squeeze: keep the panel against the sideline but shrink it to the available gap.
+      viewDock.style.removeProperty('bottom');
+      gifPanel.style.removeProperty('right');
+      gifPanel.style.removeProperty('bottom');
+      gifPanel.style.left = `${fieldEdge}px`;
+      gifPanel.style.width = `${available}px`;
     } else {
-      gifPanel.style.left = `${Math.max(gap, dockLeft - 13 * 16)}px`;
-      gifPanel.style.width = '13rem';
-      gifPanel.classList.add('is-compact');
+      // Stack: no readable width remains beside the sideline, so the dock sits directly
+      // above the panel and both hug the bottom-right corner. The 8px (0.5rem) offsets are
+      // fixed constants, not read back from the dock's current position, so re-layouts are
+      // idempotent and the pair cannot drift up the screen.
+      stacked = true;
+      gifPanel.style.left = 'auto';
+      gifPanel.style.right = '8px';
+      gifPanel.style.bottom = '8px';
+      gifPanel.style.width = `${Math.round(dock.width)}px`;
+      viewDock.style.bottom = `${8 + Math.round(gifPanel.getBoundingClientRect().height) + 8}px`;
     }
   }
+  document.body.classList.toggle('is-stacked', stacked);
+
+  // The dock may have moved (stacked above the GIF panel), so re-measure before publishing
+  // its clearance for the chips and capping the rail so it never covers a control.
+  const dock2 = viewDock.getBoundingClientRect();
+  document.documentElement.style.setProperty('--dock-h', `${Math.round(document.documentElement.clientHeight - dock2.top)}px`);
+  const room = Math.round(dock2.top - top - 10);
+  rail.style.maxHeight = dock2.height ? `${Math.max(140, room)}px` : '';
+  rail.classList.toggle('is-tight', dock2.height > 0 && room < rail.scrollHeight);
 }
 
 function barFor(spec, scale) {
@@ -2757,9 +2840,12 @@ const GIF_PALETTE = [
   [127, 29, 29],    // dark red   #7f1d1d (defense tag)
 ];
 
-// Lead-in / lead-out added to the GIF around the animated span, in seconds. It keeps the
-// loop from starting mid-motion and lets the final pose settle before it restarts.
-const GIF_PAD = 0.25;
+// Lead-in / lead-out added to the GIF around the animated span, in seconds. The amounts
+// come from the pre/post pad boxes in the GIF panel; these bounds and the default apply
+// when the boxes are empty or out of range.
+const GIF_PAD_MIN = 0;
+const GIF_PAD_MAX = 5;
+const GIF_PAD_DEFAULT = 0.3; // closest tenth to the old hard-coded 0.25
 
 /**
  * The viewBox of the zoom the user has selected right now, clipped to the field itself.
@@ -2838,13 +2924,40 @@ function drawSvgToCanvas(svg, ctx, width, height) {
 }
 
 /**
- * The time span the GIF should cover: the animated part of the play, padded by GIF_PAD on
- * each side. Players' motion lives in their waypoint times and the disc's in its flight
- * keys. A receiver's keys after a catch are dead (poseAt holds them at the catch), so their
- * span is cut at that catch. When nothing is animated yet, fall back to the whole play.
+ * The pad boxes hold free text while typing; read them as a clamped, tenths-of-a-second
+ * number. Anything empty or unparsable falls back to the default, then the value is pinned
+ * to [0, 5] and rounded to one decimal.
+ */
+function padSeconds(input) {
+  const n = Number.parseFloat(input && input.value);
+  const base = Number.isFinite(n) ? n : GIF_PAD_DEFAULT;
+  return Math.min(GIF_PAD_MAX, Math.max(GIF_PAD_MIN, Math.round(base * 10) / 10));
+}
+
+/** Format a pad value the way the box should read after it loses focus: one decimal. */
+function formatPad(n) {
+  return padSeconds({ value: String(n) }).toFixed(1);
+}
+
+/** Keep only digits and a single decimal point while the user types. */
+function sanitizePadInput(input) {
+  let v = input.value.replace(/[^0-9.]/g, '');
+  const dot = v.indexOf('.');
+  if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, '');
+  if (v !== input.value) input.value = v;
+}
+
+/**
+ * The time span the GIF should cover: the animated part of the play, padded by the pre and
+ * post pad boxes on each side. Players' motion lives in their waypoint times and the
+ * disc's in its flight keys. A receiver's keys after a catch are dead (poseAt holds them
+ * at the catch), so their span is cut at that catch. When nothing is animated yet, fall
+ * back to the whole play.
  */
 function gifSpan() {
   const caught = caughtAt(state.play);
+  const pre = padSeconds(gifPrePadInput);
+  const post = padSeconds(gifPostPadInput);
   let first = Infinity;
   let last = -Infinity;
   for (const e of state.play.entities) {
@@ -2866,8 +2979,8 @@ function gifSpan() {
   }
   if (!Number.isFinite(first)) return { start: 0, end: state.play.duration };
   return {
-    start: Math.max(0, first - GIF_PAD),
-    end: Math.min(state.play.duration, last + GIF_PAD),
+    start: Math.max(0, first - pre),
+    end: Math.min(state.play.duration, last + post),
   };
 }
 
@@ -2953,11 +3066,23 @@ gifNameInput.addEventListener('focus', () => gifNameInput.select());
 durationInput.addEventListener('focus', () => durationInput.select());
 gifOverlayCheck.addEventListener('change', renderNameOverlay);
 gifExportBtn.addEventListener('click', exportGif);
+gifPrePadInput.addEventListener('input', () => sanitizePadInput(gifPrePadInput));
+gifPrePadInput.addEventListener('change', () => {
+  gifPrePadInput.value = formatPad(gifPrePadInput.value);
+});
+gifPrePadInput.addEventListener('focus', () => gifPrePadInput.select());
+gifPostPadInput.addEventListener('input', () => sanitizePadInput(gifPostPadInput));
+gifPostPadInput.addEventListener('change', () => {
+  gifPostPadInput.value = formatPad(gifPostPadInput.value);
+});
+gifPostPadInput.addEventListener('focus', () => gifPostPadInput.select());
 
 // Reassert the startup defaults even if the browser restored form state from a previous
-// visit (the name box and overlay switch are plain form controls, not part of `state`).
+// visit (these are plain form controls, not part of `state`).
 gifNameInput.value = '';
 gifOverlayCheck.checked = false;
+gifPrePadInput.value = formatPad(GIF_PAD_DEFAULT);
+gifPostPadInput.value = formatPad(GIF_PAD_DEFAULT);
 
 renderAll();
 

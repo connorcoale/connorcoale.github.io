@@ -80,6 +80,14 @@ body {
   max-width: calc(100% - 1rem);
 }
 
+/* Mode switch + Reset share the toolbar's top row; the orbit picker sits beside it in a
+   wide window and drops below it once the toolbar would overlap the field (body.is-narrow). */
+.toolbar-top {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 /* Playback no longer floats on its own: the playhead and the lanes are one instrument, read
    against each other, so the button and the slider sit directly above the tracks. */
 .rail-transport {
@@ -347,6 +355,12 @@ body {
 
 .rail[hidden] {
   display: none;
+}
+
+/* When a short window caps the rail's height, the lanes scroll inside their own card
+   instead of spilling out of it. */
+.rail.is-tight {
+  overflow-y: auto;
 }
 
 /* A scale, not a ruler: two numbers are enough to read a bar against. */
@@ -903,6 +917,35 @@ body[data-drag-cursor='crop'] * {
   font-weight: 400;
 }
 
+.gif-pad-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.gif-pad {
+  width: 3.2rem;
+  padding: 0.14rem 0.3rem;
+  border: 1px solid #a8c9b7;
+  border-radius: 0.3rem;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.gif-pad:focus-visible {
+  outline: 2px solid #0f172a;
+  outline-offset: 2px;
+}
+
+.gif-unit {
+  font-size: 0.8rem;
+  color: #0f172a;
+  opacity: 0.7;
+}
+
 .gif-check {
   display: inline-flex;
   align-items: center;
@@ -914,14 +957,6 @@ body[data-drag-cursor='crop'] * {
 
 .gif-check input {
   accent-color: var(--teal);
-}
-
-/* When there is no room between the sideline and the dock (a narrow window), the panel
-   keeps a fixed readable width and is allowed to float over the pitch rather than being
-   crushed to nothing. */
-.gif-panel.is-compact {
-  min-width: 0;
-  padding: 0.34rem 0.36rem 0.4rem;
 }
 
 /* ------------------------------------------------------------------- field */
@@ -1085,6 +1120,48 @@ body[data-drag-cursor='crop'] * {
   word-break: break-word;
 }
 
+/* --- too-narrow guard --------------------------------------------------- */
+
+/* Full-screen scrim over the whole app while the window is below the usable width. It is
+   the one thing left on screen, so the message cannot be missed and the broken controls
+   behind it cannot be clicked. */
+.tiny-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.tiny-guard[hidden] {
+  display: none;
+}
+
+.tiny-guard-card {
+  max-width: 30rem;
+  padding: 1.6rem 1.8rem;
+  border-radius: 0.8rem;
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  text-align: center;
+}
+
+.tiny-guard-title {
+  margin: 0 0 0.6rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.tiny-guard-card p {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.45;
+  color: #33513f;
+}
+
 /* --- field layers ------------------------------------------------------- */
 
 /* The pitch is plain white with a black outline: every colour on screen belongs to a
@@ -1232,6 +1309,49 @@ body[data-drag-cursor='crop'] * {
   background: #fff3cd;
 }
 
+/* ------------------------------------------------------- narrow horizontal */
+
+/* Two JS-toggled classes cover the horizontal squeeze:
+
+   - body.is-narrow: the toolbar's single row would overlap the field, so the orbit picker
+     drops to a squeezed second row below the mode switch and reset.
+   - body.is-stacked: the dock had to move above the GIF panel, so the timeline's lanes slim
+     down to keep the rail from towering over the stacked pair. */
+body.is-stacked .rail {
+  --row: 1.35rem;
+}
+
+body.is-stacked .rail-rows {
+  gap: 0.08rem;
+}
+
+body.is-narrow .toolbar {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.28rem;
+}
+
+body.is-narrow .toolbar-top {
+  gap: 0.28rem;
+}
+
+body.is-narrow .toolbar #orbitGroup {
+  justify-content: flex-end;
+  padding: 0.08rem 0.12rem;
+}
+
+body.is-narrow .toolbar #orbitGroup .btn {
+  padding: 0.16rem 0.32rem;
+  font-size: 1rem;
+}
+
+/* A hard cap so a very narrow window shrinks the two cards rather than pushing their right
+   edges off-screen. */
+body.is-narrow .dock,
+body.is-narrow .gif-panel {
+  max-width: calc(100vw - 1rem);
+}
+
 /* ------------------------------------------------------------------ mobile */
 
 @media (max-width: 560px) {
@@ -1287,7 +1407,6 @@ body[data-drag-cursor='crop'] * {
   .rail {
     /* The lane names are doubled too, so the name column grows with them. */
     --label: 2.95rem;
-    --row: 2rem;
     top: 5.3rem;
     right: 0.3rem;
     width: 10.4rem;
