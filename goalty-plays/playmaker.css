@@ -460,9 +460,54 @@ body {
   outline-offset: 1px;
 }
 
+/* A throw is the disc's own animation, and it is black because it is not a body: the box is
+   a flight, and its ends are the release and the catch. Grab an end to stretch it. */
+.bar.is-throw {
+  background: #0f172a;
+  opacity: 0.92;
+  cursor: ew-resize;
+}
+
+.bar.is-throw:hover,
+.bar.is-throw:focus-visible {
+  opacity: 1;
+}
+
+/* The catch ends the receiver's track: a player holding the disc stands still, so whatever
+   was drawn after the catch is dead. It is left in place — nothing is deleted — but it is
+   grey, and a bar that straddles the catch is grey from the catch mark on. */
+.bar.is-dead {
+  background: #94a3b8;
+  opacity: 0.4;
+}
+
+.bar.is-cut::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--cut, 50%);
+  right: 0;
+  border-radius: 0 0.18rem 0.18rem 0;
+  background: repeating-linear-gradient(
+    135deg,
+    rgba(148, 163, 184, 0.85) 0 0.2rem,
+    rgba(203, 213, 225, 0.85) 0.2rem 0.4rem
+  );
+}
+
+.bar.is-cut.is-live {
+  opacity: 1;
+}
+
 /* Whatever is happening at the playhead is the only thing at full strength. */
 .bar.is-live {
   opacity: 1;
+}
+
+/* ...but not so much at full strength that a dead stretch stops reading as dead. */
+.bar.is-dead.is-live {
+  opacity: 0.55;
 }
 
 /* The track being drawn, before it is a track: same lane, same start, hatched so it reads
@@ -509,6 +554,29 @@ body {
   stroke-dasharray: 0.5 0.4;
   opacity: 0.85;
   pointer-events: none;
+}
+
+/* The dotted line of a throw in flight: from the hands that hold the disc to the disc. */
+.preview-line {
+  stroke: #0f172a;
+  stroke-width: 0.14px;
+  stroke-linecap: round;
+  stroke-dasharray: 0.34 0.3;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+/* The marker a loose disc or a throw would land on: ringed, so the gesture says who it means. */
+.entity.is-target .halo {
+  fill: rgba(32, 178, 170, 0.2);
+  stroke: var(--teal);
+  stroke-dasharray: 0.3 0.22;
+  opacity: 1;
+}
+
+/* A disc being carried by a gesture, not by a player. */
+.disc-group.is-ghost {
+  opacity: 0.9;
 }
 
 /* Defender-orbit picker. The label names the group; each option is a button in its own

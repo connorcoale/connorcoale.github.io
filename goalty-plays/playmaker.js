@@ -124,13 +124,33 @@ const state = {
 const RECORD_MIN = 0.4;
 const RECORD_MAX = 3;
 
+/** A throw starts this long, and stretches from here. The box in the timeline is the choice. */
+const THROW_LEN = 0.8;
+const THROW_MIN = 0.2; // seconds; shorter than a blink and the flight is not a flight
+const THROW_STEP = 0.05; // seconds per notch of a stretch drag
+const STATE_GAP = 0.05; // seconds of air an edge keeps from a neighbouring disc state
+
+/** Half of the timeline bar that counts as an edge when you go to stretch it. */
+const BAR_EDGE_PX = 8;
+
 /** @type {{id: string, dx: number, dy: number, moved: boolean, from: number[]} | null} */
 let drag = null;
 const lastMove = { x: NaN, y: NaN };
 
+/**
+ * Where the disc is being held up while a gesture asks a question: "which O does it start
+ * in?", "who is this thrown to?". The model is untouched until the answer is known, so a
+ * gesture that reaches nobody changes nothing at all.
+ */
+let ghostDisc = null;
+/** @type {{i0: number, i1: number, t0: number, t1: number, from: string, to: string}|null} */
+let stretch = null;
+
 const layout = () => layoutForField(state.play.field);
 const byId = (id) => state.play.entities.find((e) => e.id === id) || null;
 const holderId = () => (state.play.disc.states.length ? state.play.disc.states[0][1] : null);
+/** Who has the disc at a given moment — the thrower, when a throw is being drawn. */
+const holderAt = (t) => poseAt(state.play, t).disc.holder;
 
 /* ------------------------------------------------------------------ render */
 
@@ -207,8 +227,10 @@ function renderDisc() {
   // The pose puts the disc at its holder's centre; drawing it tangent to the rim is a
   // view concern, so the offset is added in drawnPose() and nowhere else.
   const drawn = drawnPose();
-  g.setAttribute('transform', `translate(${r2(drawn.disc[0])} ${r2(drawn.disc[1])})`);
-  g.classList.toggle('is-held', !!drawn.holder);
+  const at = ghostDisc || drawn.disc;
+  g.setAttribute('transform', `translate(${r2(at[0])} ${r2(at[1])})`);
+  g.classList.toggle('is-held', !!drawn.holder && !ghostDisc);
+  g.classList.toggle('is-ghost', !!ghostDisc);
 }
 
 /**
@@ -401,17 +423,25 @@ function sizeRail() {
 
 function barFor(spec, scale) {
   const meta = laneMeta(spec.id);
+  const isThrow = spec.kind === 'throw';
   const bar = document.createElement(spec.provisional ? 'span' : 'button');
-  bar.className = spec.provisional ? 'bar is-provisional' : 'bar';
+  bar.className = spec.provisional ? 'bar is-provisional' : isThrow ? 'bar is-throw' : 'bar';
   if (!spec.provisional) {
     bar.type = 'button';
     bar.dataset.group = String(spec.group);
     bar.dataset.id = spec.id;
-    bar.title = `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — click to jump here`;
-    bar.setAttribute(
-      'aria-label',
-      `${meta.name}, animation from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
-    );
+    if (isThrow) {
+      bar.dataset.throw = String(spec.index);
+      const say = `Throw ${label(spec.from)} to ${label(spec.to)}`;
+      bar.title = `${say} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag the ends to stretch it`;
+      bar.setAttribute('aria-label', `${say}, from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`);
+    } else {
+      bar.title = `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — click to jump here`;
+      bar.setAttribute(
+        'aria-label',
+        `${meta.name}, animation from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
+      );
+    }
   }
   bar.dataset.t0 = String(spec.t0);
   bar.dataset.t1 = String(spec.t1);
@@ -435,14 +465,22 @@ function renderRail() {
   const bars = [];
   for (const g of groups) for (const run of g.runs) bars.push({ g, run });
   const stamp =
-    `${scale}|` + bars.map((b) => `${b.g.group}:${b.run.id}:${b.run.t0}:${b.run.t1}`).join('|');
+    `${scale}|` +
+    bars.map((b) => `${b.g.group}:${b.run.id}:${b.run.kind || ''}:${b.run.t0}:${b.run.t1}`).join('|');
 
   if (railRows.dataset.bars !== stamp) {
     for (const lane of railRows.querySelectorAll('.track-lane')) lane.textContent = '';
     for (const { g, run } of bars) {
       const row = railRows.querySelector(`.track-row[data-id="${run.id}"]`);
       if (!row) continue;
-      row.querySelector('.track-lane').appendChild(barFor({ group: g.group, id: run.id, t0: run.t0, t1: run.t1 }, scale));
+      row
+        .querySelector('.track-lane')
+        .appendChild(
+          barFor(
+            { group: g.group, id: run.id, t0: run.t0, t1: run.t1, kind: run.kind, index: g.group < 0 ? -g.group - 1 : -1, from: run.from, to: run.to },
+            scale,
+          ),
+        );
     }
     railRows.dataset.bars = stamp;
   }
@@ -454,6 +492,25 @@ function renderRail() {
     for (const id of [drag.id].concat(drag.pair ? [drag.pair.id] : [])) {
       const row = railRows.querySelector(`.track-row[data-id="${id}"]`);
       if (row) row.querySelector('.track-lane').appendChild(barFor({ id, ...live, provisional: true }, scale));
+    }
+  }
+
+  // The catch ends the track: a receiver stands still from then on, so whatever was drawn
+  // after the catch is dead. It stays in the file (nothing is destroyed) but it is drawn as
+  // dead — grey, and hatched from the catch mark where a bar straddles it.
+  const caught = G.format.caughtAt(state.play);
+  for (const bar of railRows.querySelectorAll('.bar:not(.is-provisional):not(.is-throw)')) {
+    const cut = caught.get(bar.dataset.id);
+    bar.classList.remove('is-dead', 'is-cut');
+    bar.style.removeProperty('--cut');
+    if (cut === undefined) continue;
+    const t0 = Number(bar.dataset.t0);
+    const t1 = Number(bar.dataset.t1);
+    if (t0 >= cut - 1e-9) {
+      bar.classList.add('is-dead');
+    } else if (t1 > cut + 1e-9) {
+      bar.classList.add('is-cut');
+      bar.style.setProperty('--cut', `${((cut - t0) / Math.max(1e-6, t1 - t0)) * 100}%`);
     }
   }
 
@@ -779,13 +836,15 @@ function updateStatus() {
   if (!sel) {
     statusLine.textContent =
       state.mode === 'build'
-        ? `Right-drag a player to record a move from ${state.time.toFixed(1)} s. Hold ${PAIR_KEY} and right-drag an attacker to bring its defender along.`
-        : 'Drag a player to place them, or the disc to hand it off.';
+        ? `Right-drag a player to record a move from ${state.time.toFixed(1)} s, or the disc to throw it to a player. Hold ${PAIR_KEY} and right-drag an attacker to bring its defender along.`
+        : 'Drag a player to place them, or the disc onto an attacker to say who starts with it.';
   } else if (sel === 'disc') {
     const [x, y] = drawn.disc;
     statusLine.textContent = drawn.holder
-      ? `Disc held by ${label(drawn.holder)} · drag it off to place it on the ground`
-      : `Loose disc at ${fmt(x)}, ${fmt(y)} · drop it on a player to hand it over`;
+      ? `Disc held by ${label(drawn.holder)} · drag it onto another attacker to say who starts with it`
+      : state.mode === 'build'
+        ? `Disc in the air at ${fmt(x)}, ${fmt(y)} · right-drag it to throw again`
+        : `Disc loose at ${fmt(x)}, ${fmt(y)}`;
   } else {
     const e = byId(sel);
     const p = drawn.at.get(sel) || (e && e.start) || [0, 0];
@@ -794,13 +853,26 @@ function updateStatus() {
       ? `${TEAM[e.team].name} ${e.label} · ${fmt(p[0])}, ${fmt(p[1])}${keys}`
       : '';
   }
-  coordChip.textContent = '';
+  // The chip is the coordinate readout, so a status refresh normally clears it — but a
+  // message just flashed *by* the gesture that caused the refresh is the whole point of it,
+  // so a live flash outranks the standing readout.
+  if (Date.now() >= (flash.until || 0)) coordChip.textContent = '';
 }
 
+/** Where the pointer is, in yards — the standing readout, which a message outranks. */
+function chip(text) {
+  window.clearTimeout(flash.t);
+  flash.until = 0;
+  coordChip.textContent = text;
+}
+
+/** A one-shot message in the chip: how a refused gesture explains itself. */
 function flash(msg) {
   coordChip.textContent = msg;
+  flash.until = Date.now() + 2400;
   window.clearTimeout(flash.t);
   flash.t = window.setTimeout(() => {
+    flash.until = 0;
     coordChip.textContent = '';
   }, 2400);
 }
@@ -881,7 +953,25 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
       return true;
     }
     if (id === 'disc') {
-      flash('Recorded throws come next — right-drag a player for now');
+      // A throw is a right-drag of the disc: from the hands that hold it, at the playhead you
+      // are standing on, to a player. Nothing about the play changes until the disc is let go
+      // over somebody.
+      const thrower = drawn.holder;
+      if (!thrower) {
+        flash('The disc is loose — no one can throw it from here');
+        return true;
+      }
+      drag = {
+        id: 'disc',
+        dx: 0,
+        dy: 0,
+        moved: false,
+        from: cur,
+        throw: { from: thrower, fromPos: cur.slice(), t0: r2(state.time) },
+      };
+      lastMove.x = NaN;
+      lastMove.y = NaN;
+      board.classList.add('recording');
       return true;
     }
     drag = {
@@ -992,6 +1082,18 @@ function moveTo(clientX, clientY) {
   const target = clampToField(layout(), [p[0] + drag.dx, p[1] + drag.dy], LIMITS.margin);
   drag.moved = true;
 
+  if (drag.throw) {
+    // The disc follows the pointer and a dotted line says who it is coming from, so the
+    // gesture reads as a throw in flight rather than as a thing being dragged around.
+    ghostDisc = target;
+    renderDisc();
+    drawThrowLine(drag.throw.fromPos, target);
+    const over = receiverUnder(target);
+    markThrowTarget(over ? over.id : null);
+    chip(`${fmt(target[0])}, ${fmt(target[1])}`);
+    return true;
+  }
+
   if (drag.record) {
     // Recording never touches the model: the start points stay where they start, and the
     // draw is only a buffer until the release. What you see move is the preview.
@@ -1018,14 +1120,18 @@ function moveTo(clientX, clientY) {
     drawPreview(e.id, drag.record.samples);
     // The track grows while you draw it: same numbers as the release will commit.
     renderRail();
-    coordChip.textContent = `${fmt(target[0])}, ${fmt(target[1])}`;
+    chip(`${fmt(target[0])}, ${fmt(target[1])}`);
     return true;
   }
 
   if (drag.id === 'disc') {
-    setDiscLoose(target);
+    // Setup mode: the disc may be carried anywhere, but it has to be put *down* in an
+    // attacker's hands, so the drag shows where it would land and the release decides.
+    ghostDisc = target;
     renderDisc();
-    coordChip.textContent = `${fmt(target[0])}, ${fmt(target[1])}`;
+    const over = discStartUnder(target);
+    markThrowTarget(over ? over.id : null);
+    chip(`${fmt(target[0])}, ${fmt(target[1])}`);
   } else {
     const e = byId(drag.id);
     if (!e) return false;
@@ -1033,7 +1139,7 @@ function moveTo(clientX, clientY) {
     const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
     if (g) applyEntityTransform(g, e);
     if (holderId() === e.id) renderDisc();
-    coordChip.textContent = `${fmt(pos[0])}, ${fmt(pos[1])}`;
+    chip(`${fmt(pos[0])}, ${fmt(pos[1])}`);
   }
   return true;
 }
@@ -1117,6 +1223,21 @@ function drawPreview(id, points) {
   );
 }
 
+/** The dotted line of a throw in flight: from the hands that hold it to the disc itself. */
+function drawThrowLine(a, b) {
+  let line = previewLayer.querySelector('[data-track="throw"]');
+  if (!line) {
+    line = document.createElementNS(NS, 'line');
+    line.setAttribute('class', 'preview-line');
+    line.setAttribute('data-track', 'throw');
+    previewLayer.appendChild(line);
+  }
+  line.setAttribute('x1', r2(a[0]));
+  line.setAttribute('y1', r2(a[1]));
+  line.setAttribute('x2', r2(b[0]));
+  line.setAttribute('y2', r2(b[1]));
+}
+
 function clearPreview() {
   previewLayer.textContent = '';
   for (const bar of railRows.querySelectorAll('.bar.is-provisional')) bar.remove();
@@ -1186,22 +1307,74 @@ function endDrag(evt) {
   }
   clearPreview();
 
+  if (finished.throw) {
+    const drop = ghostDisc;
+    ghostDisc = null;
+    markThrowTarget(null);
+    renderDisc();
+    if (finished.moved && drop) endThrow(finished.throw, drop);
+    updateStatus();
+    return;
+  }
+
   if (finished.record) {
     commitRecord(finished);
     updateStatus();
     return;
   }
 
-  if (finished.id === 'disc' && finished.moved) {
-    const drop = discPosition();
-    // "On the player" means touching: one player radius plus one disc radius, plus a nudge.
-    const near = nearestEntity(drop, MARKER.radius * state.scale + MARKER.disc + 0.3);
-    if (near) {
-      assignDisc(near.id, drop);
-      renderDisc();
-    }
+  if (finished.id === 'disc') {
+    const drop = ghostDisc;
+    ghostDisc = null;
+    markThrowTarget(null);
+    if (finished.moved && drop) placeDiscStart(drop);
+    renderDisc();
   }
   updateStatus();
+}
+
+/**
+ * "On the player" means touching: one player radius plus one disc radius, plus a nudge.
+ * `at` is where things are *drawn* at the playhead, because at t > 0 a marker is not where
+ * its start point says.
+ */
+const TOUCH_SLOP = 0.3;
+
+/** Who a drop at `p` would land on, judging positions at the playhead. */
+function playerUnder(p, extra = 0) {
+  const reach = MARKER.radius * state.scale + MARKER.disc + TOUCH_SLOP + extra;
+  const at = drawnPose().at;
+  let best = null;
+  let bestD = Infinity;
+  for (const e of state.play.entities) {
+    const pos = at.get(e.id) || e.start;
+    const d = Math.hypot(pos[0] - p[0], pos[1] - p[1]);
+    if (d < bestD) {
+      bestD = d;
+      best = e;
+    }
+  }
+  return best && bestD <= reach ? { id: best.id, team: best.team } : null;
+}
+
+/** The attacker a loose disc would be placed in the hands of. */
+function discStartUnder(p) {
+  const near = playerUnder(p);
+  return near && near.team === 'O' ? near : null;
+}
+
+/** The player a throw let go at `p` would reach — anyone but the thrower. */
+function receiverUnder(p) {
+  const near = playerUnder(p);
+  if (!near) return null;
+  return drag && drag.throw && near.id === drag.throw.from ? null : near;
+}
+
+/** Ring the player a drop would land on, so the gesture says who it is aimed at. */
+function markThrowTarget(id) {
+  for (const g of entityLayer.children) {
+    g.classList.toggle('is-target', !!id && g.dataset.id === id);
+  }
 }
 
 /**
@@ -1242,12 +1415,151 @@ function nearestEntity(p, maxDist) {
 
 /* -------------------------------------------------------------------- disc */
 
-function setDiscLoose(pos) {
-  const p = [r2(pos[0]), r2(pos[1])];
-  const owner = holderId();
-  state.play.disc.states = [[0, null]];
-  state.play.disc.flight = [[0, p[0], p[1]]];
-  if (owner) flash(`Disc released from ${label(owner)}`);
+/**
+ * Where the disc starts. A play opens with the disc in somebody's hands, so placing it is
+ * choosing who; the list of ownership states begins there and every throw follows from it.
+ */
+function placeDiscStart(pos) {
+  const near = discStartUnder(pos);
+  if (!near) {
+    flash('The disc has to start in an offensive player\'s hands');
+    return;
+  }
+  const threw = state.play.disc.states.length > 1;
+  if (threw) {
+    flash(`${label(state.play.disc.states[0][1])} throws first — clear the throws to move the disc`);
+    return;
+  }
+  assignDisc(near.id, pos);
+  renderDisc();
+}
+
+/**
+ * A throw: the disc leaves the thrower's hands at `t0` and is caught at `t1`, so the disc is
+ * in the air for the whole box and the receiver is standing still afterwards. The endpoints
+ * are written out — the thrower's drawn position at the release, the receiver's at the catch
+ * — because a lead pass is to where the receiver *will be*, not to where they are now.
+ */
+function commitThrow(from, to, t0) {
+  let t1 = r2(t0 + THROW_LEN);
+  if (t1 > state.play.duration) {
+    state.play.duration = Math.min(LIMITS.durationMax, Math.ceil(t1 * 10) / 10);
+    t1 = r2(Math.min(t1, state.play.duration));
+    if (t1 <= t0) {
+      flash('No room left in the play for a throw');
+      return;
+    }
+  }
+  const ends = throwEnds(from, to, t0, t1);
+  const disc = state.play.disc;
+  // The release is a state that names nobody: that is what makes the disc airborne for the
+  // box instead of sitting in the thrower's hands until the catch. Anything already owned
+  // inside the window is replaced — the throw you just drew wins, and the flash says so.
+  const inside = disc.states.filter(([t]) => t > t0 + 1e-9 && t < t1 - 1e-9).length;
+  disc.states = disc.states
+    .filter(
+      ([t, who]) =>
+        t <= t0 - 1e-9 ||
+        t >= t1 + 1e-9 ||
+        // A throw from the very first frame keeps the hands it leaves from, so the play
+        // still opens with an owner — released at 0.0 rather than picked up at 0.0.
+        (Math.abs(t - t0) < 1e-9 && who === from),
+    )
+    .concat([[t0, null], [t1, to]])
+    .sort((a, b) => a[0] - b[0]);
+  disc.flight = disc.flight
+    .filter((f) => f[0] < t0 - 1e-9 || f[0] > t1 + 1e-9)
+    .concat(ends)
+    .sort((a, b) => a[0] - b[0]);
+  flash(
+    `Throw ${label(from)} → ${label(to)} · ${t0.toFixed(1)}–${t1.toFixed(1)} s` +
+      (inside ? `, replacing ${inside} disc state${inside === 1 ? '' : 's'}` : ''),
+  );
+  renderAll();
+  renderRail();
+}
+
+/** The two ends of a throw, read off the drawings rather than guessed. */
+function throwEnds(from, to, t0, t1) {
+  const pose = (t, id) => {
+    const drawn = poseAt(state.play, t).entities.find((e) => e.id === id);
+    const e = byId(id);
+    if (drawn) return [r2(drawn.x), r2(drawn.y)];
+    return e ? [r2(e.start[0]), r2(e.start[1])] : [0, 0];
+  };
+  const a = pose(t0, from);
+  const b = pose(t1, to);
+  return [
+    [r2(t0), a[0], a[1]],
+    [r2(t1), b[0], b[1]],
+  ];
+}
+
+/**
+ * Move one end of a throw (or slide the whole box) and write the new span.
+ *
+ * The times are the animation, so the endpoints are re-derived from the drawings at the new
+ * release and catch: pull the far end out and the throw is a longer lead pass to where the
+ * receiver will now be, not the same throw slowing down.
+ */
+function setThrowSpan(th, t0, t1) {
+  const disc = state.play.disc;
+  const states = disc.states;
+  if (!states[th.i0] || !states[th.i1]) return;
+  // The release state keeps naming nobody — that is what makes the disc airborne.
+  states[th.i0] = [r2(t0), states[th.i0][1]];
+  states[th.i1] = [r2(t1), th.to];
+  disc.flight = disc.flight
+    .filter((f) => f[0] < th.t0 - 1e-9 || f[0] > th.t1 + 1e-9)
+    .concat(throwEnds(th.from, th.to, r2(t0), r2(t1)))
+    .sort((a, b) => a[0] - b[0]);
+  th.t0 = r2(t0);
+  th.t1 = r2(t1);
+  renderAll();
+  renderRail();
+}
+
+/** The two ownership states that make up the throw starting at `t0`, and the ones either side. */
+function throwLimits(t0, t1, from, to) {
+  const states = state.play.disc.states;
+  const i0 = states.findIndex(([t, who]) => Math.abs(t - t0) < 1e-6 && (!who || who === from));
+  let i1 = -1;
+  for (let i = i0 + 1; i0 >= 0 && i < states.length; i += 1) {
+    if (Math.abs(states[i][0] - t1) < 1e-6 && states[i][1] === to) {
+      i1 = i;
+      break;
+    }
+  }
+  // A state's time is its identity, and the file dedupes equal times — so an edge may not
+  // land *on* a neighbouring state, or the catch and the next release would collapse into
+  // one and a throw would disappear on save. Keep a notch of air between them.
+  const lo = i0 > 0 ? states[i0 - 1][0] + STATE_GAP : 0;
+  const hi = i1 >= 0 && i1 < states.length - 1 ? states[i1 + 1][0] - STATE_GAP : state.play.duration;
+  return { i0, i1, lo, hi };
+}
+
+/** Where a pointer sits on the timeline, in seconds. */
+function timeAtClientX(clientX) {
+  const lane = railRows.querySelector('.track-lane');
+  if (!lane) return 0;
+  const box = lane.getBoundingClientRect();
+  const scale = Math.max(0.1, state.play.duration);
+  const frac = Math.min(1, Math.max(0, (clientX - box.left) / (box.width || 1)));
+  return frac * scale;
+}
+
+/** Release the throw being drawn: only a player can catch it. */
+function endThrow(th, drop) {
+  const near = playerUnder(drop);
+  if (!near) {
+    flash('A throw has to reach another player');
+    return;
+  }
+  if (near.id === th.from) {
+    flash(`${label(th.from)} cannot throw to themself`);
+    return;
+  }
+  commitThrow(th.from, near.id, th.t0);
 }
 
 /** Turn a player so `from` is away from their rim, so the disc snaps to that side. */
@@ -1309,9 +1621,9 @@ function nudge(id, dx, dy) {
     return;
   }
   if (id === 'disc') {
-    setDiscLoose([discPosition()[0] + dx, discPosition()[1] + dy]);
-    renderDisc();
-    updateStatus();
+    // A nudge is a placement with no drop, so there is nothing to say who the disc starts
+    // with. Point at the answer instead of guessing it.
+    flash('Drag the disc onto an offensive player to move it');
     return;
   }
   const e = byId(id);
@@ -1375,7 +1687,77 @@ window.addEventListener('resize', () => {
   // even though not a single byte of the play changed.
   renderRail();
 });
+/**
+ * A throw's box is the throw's duration, so the box is where you change it: grab an end and
+ * pull. The ends are the release and the catch, and both are clamped by the disc states
+ * either side, so a throw can never be stretched through its neighbours.
+ */
+const snapTime = (v) => Math.round(v * (1 / THROW_STEP)) * THROW_STEP;
+let stretchEnded = false;
+
+railRows.addEventListener('pointerdown', (evt) => {
+  const bar = evt.target.closest('.bar.is-throw');
+  if (!bar || evt.button > 0) return;
+  const t0 = Number(bar.dataset.t0);
+  const t1 = Number(bar.dataset.t1);
+  const th = G.format.throwsIn(state.play)[Number(bar.dataset.throw)];
+  const limits = throwLimits(t0, t1, th.from, th.to);
+  if (!th || limits.i0 < 0 || limits.i1 < 0) return;
+  const box = bar.getBoundingClientRect();
+  const edge =
+    evt.clientX - box.left <= BAR_EDGE_PX ? 'start' : box.right - evt.clientX <= BAR_EDGE_PX ? 'end' : 'whole';
+  stretch = {
+    i0: limits.i0,
+    i1: limits.i1,
+    t0,
+    t1,
+    from: th.from,
+    to: th.to,
+    edge,
+    lo: limits.lo,
+    hi: limits.hi,
+    anchor: snapTime(timeAtClientX(evt.clientX)),
+    span: t1 - t0,
+    moved: false,
+  };
+});
+
+window.addEventListener('pointermove', (evt) => {
+  if (!stretch) return;
+  const at = snapTime(timeAtClientX(evt.clientX));
+  const s0 = stretch;
+  let t0 = s0.t0;
+  let t1 = s0.t1;
+  if (s0.edge === 'start') {
+    t0 = Math.min(Math.max(at, s0.lo), s0.t1 - THROW_MIN);
+  } else if (s0.edge === 'end') {
+    t1 = Math.max(Math.min(at, s0.hi), s0.t0 + THROW_MIN);
+  } else {
+    const shift = Math.min(Math.max(at - s0.anchor, s0.lo - s0.t0), s0.hi - s0.t1);
+    t0 = s0.t0 + shift;
+    t1 = t0 + s0.span;
+  }
+  if (Math.abs(t0 - s0.t0) < 1e-9 && Math.abs(t1 - s0.t1) < 1e-9) return;
+  stretch.moved = true;
+  setThrowSpan(stretch, t0, t1);
+  evt.preventDefault();
+});
+
+window.addEventListener('pointerup', () => {
+  if (!stretch) return;
+  const done = stretch;
+  stretch = null;
+  stretchEnded = done.moved;
+  if (!done.moved) return;
+  renderRail();
+  flash(`Throw ${label(done.from)} → ${label(done.to)} · ${done.t0.toFixed(1)}–${done.t1.toFixed(1)} s`);
+});
+
 railRows.addEventListener('click', (evt) => {
+  if (stretchEnded) {
+    stretchEnded = false;
+    return;
+  }
   const bar = evt.target.closest('.bar');
   if (bar) {
     jumpTo(Number(bar.dataset.group), bar.dataset.id);

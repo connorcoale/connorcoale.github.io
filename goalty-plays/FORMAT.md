@@ -194,6 +194,28 @@ is touching them.
   move backwards in time and the path does not overshoot the keyframes.
 - If `disc.states` says an entity holds the disc, the disc is drawn at that entity's
   interpolated position. Otherwise interpolate `disc.flight` with a loft of `arc`.
+- **A receiver stands still from the catch on.** Their own keyframes are untouched — the file
+  keeps every frame it was given — but the drawn pose caps their local time at the earliest
+  time `disc.states` gives them the disc. A player's animation describes the work that got
+  them open; carrying on with it after the catch would be a picture of a run nobody made.
+
+### Throws are derived, never stored
+
+There is no `throw` object in the file, and adding one would be a second source of truth.
+`disc.states` already says everything:
+
+- Two consecutive **owned** states naming **different** players are a throw from the first to
+  the second. A `null` between them is the release, and the throw starts there, not when the
+  thrower picked the disc up. A disc put down and picked up again by the same player is not a
+  throw.
+- `disc.flight` is the airborne path. The editor writes it from the two players' drawn
+  positions at the release and the catch; a file may carry any path it likes and the loader
+  will keep it.
+- So the editor's only write for a throw is `[[t0, null], [t1, to]]` into `disc.states`
+  (keeping an existing state at `t0` when it already names the thrower, so a throw from
+  frame 0 still opens with an owner). Everything the picture shows about that throw — the
+  black box on the disc lane, the dotted line while aiming, the freeze on the receiver — is
+  read back out with `throwsIn(play)` and `caughtAt(play)`.
 
 ---
 
@@ -245,7 +267,8 @@ The page loads four **classic** scripts in dependency order — no ES modules, s
 
 ```js
 const { FORMAT, VERSION, LIMITS, GltError,
-        createPlay, normalize, serialize, parse, validate } = Goalty.format;
+        createPlay, normalize, serialize, parse, validate,
+        poseAt, throwsIn, caughtAt, trackGroups, nextGroup } = Goalty.format;
 const { getLayout, layoutForField, fieldRef, clampToField,
         isInsideField, zoneAt, LAYOUT_IDS } = Goalty.field;
 const { fieldMarkup, discMarkup, entityMarkup, viewBoxFor, sceneTransform } = Goalty.scene;
@@ -254,17 +277,21 @@ const { fieldMarkup, discMarkup, entityMarkup, viewBoxFor, sceneTransform } = Go
 - `parse(text) → { play, warnings }` — throws `GltError` on unusable files.
 - `normalize(obj) → { play, warnings }` — same, from an object.
 - `serialize(play, { pretty }) → string` — deterministic JSON.
+- `poseAt(play, t) → { entities, disc }` — everything drawn at time `t`, with receivers
+  frozen at their catch. This is the one function the renderer poses with.
 - `validate(any) → { ok, errors, warnings, play }` — never throws.
 - `createPlay(name) → play` — the 4v4 lineup on the rect layout: exactly four offense
   (`o1`–`o4`) and four defense (`d1`–`d4`). The app never adds or removes players, so the
   roster is always 4 v 4; the format itself still allows up to `LIMITS.entities`.
-  The starting set, in screen terms (goal at the bottom, so north = up-field):
-  `o1` 5 yd north of the brick; `o2` 2 yd north of the brick and 1 yd left of the left
-  pole; `o3` 2 yd north of the brick and 1 yd right of the right pole; `o4` 1 yd south of
-  the reverse brick. Each `dN` stands on the line from `oN` toward the reverse brick at
-  exactly one marker diameter (1.4 yd), so the pair touches without overlapping and the
-  defender is on the goal side. `o1` faces 90° so the disc it carries does not land on the
-  marking defender.
+  The starting set hugs the goal rather than the clear line, in screen terms (the goal is at
+  the bottom, so north is up-field): `o1` 5 yd north of the front brick; `o2` 1 yd north of
+  the goal line and 2 yd outside the left pole; `o3` 1 yd past the goal line and 2 yd outside
+  the right pole; `o4` 1 yd south of the reverse brick. `o1`, `d1` and `d4` sit on the centre
+  line. Each `dN` stands exactly one marker diameter (1.4 yd) from its attacker, on the line
+  back to whatever is behind them — the reverse brick for `d1`, the nearer pole for `d2` and
+  `d3`, straight back along the centre line for `d4` (which leaves it 0.4 yd past the reverse
+  brick). The pair touches without overlapping, and the defender is on the side the goal is
+  nearest. `o1` faces 90° so the disc it carries does not land on the marking defender.
 
 - `layoutForField(field) → layout` — geometry for a play's own `length`/`width`
   (the clear box and goal box keep fixed depths; extra yards join the central zone).
@@ -291,7 +318,7 @@ drags.
 ## 6. Testing
 
 ```bash
-cd goalty-plays && ./test/run.sh          # 33/33, no installs, no server
+cd goalty-plays && ./test/run.sh          # 70/70, no installs, no server
 ```
 
 `test/run.sh` uses the JavaScriptCore shell built into macOS
@@ -302,11 +329,18 @@ with `ENGINE=node ./test/run.sh`; `npm test` runs the same script.
 The suite is classic scripts, like the app, so it also runs **in a browser with no
 server**: open `test/index.html` straight from disk. There the eight tests that read
 `examples/clear-side-pick-and-roll.glt` report themselves as skipped (a browser can't
-read local files); `./test/run.sh` runs all 33.
+read local files); `./test/run.sh` runs all 70.
 
 `test/harness.js` is ~210 lines with zero dependencies: `test`, `assert.ok/equal/
 deepEqual/throws/match`, and the runner. `test/env.js` is the only engine-aware file
 (logging, UTF-8 byte length, fixture reading, exit codes).
+
+`test/path.js` is a pure module of its own — simplify, resample, arc length — because
+"how far has this gesture gone" is the clock every recording uses, and a clock is easier to
+argue with than to test around. `test/throws.test.js` covers the derived-throw contract:
+hand-off, release in between, pickup-is-not-a-throw, three in a row, the earliest catch, the
+draw-time freeze, the negated group ids that keep throw boxes out of the gesture namespace,
+and a round trip through `serialize`/`parse`.
 
 Milestone 1 adds `test/scene.test.js`, which renders the field and asserts: no
 `NaN`/`undefined` in any attribute, both arcs reach their brick exactly without

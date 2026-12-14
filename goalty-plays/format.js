@@ -125,6 +125,19 @@ function trackGroups(play) {
       if (!rec.ids.includes(e.id)) rec.ids.push(e.id);
     }
   }
+  // Throws are the disc's own animation, so they get the disc's lane: one black box per
+  // throw, from the release to the catch. Their group ids are negative so they can never be
+  // confused with a drawn gesture (and `nextGroup` never hands one out).
+  throwsIn(play).forEach((th, i) => {
+    found.set(-(i + 1), {
+      group: -(i + 1),
+      t0: th.t0,
+      t1: th.t1,
+      ids: ['disc'],
+      kind: 'throw',
+      runs: [{ id: 'disc', t0: th.t0, t1: th.t1, kind: 'throw', from: th.from, to: th.to }],
+    });
+  });
   const order = (id) => (teamOf.get(id) === 'O' ? 0 : 1);
   const out = [...found.values()].sort((a, b) => a.t0 - b.t0 || a.group - b.group);
   for (const rec of out) {
@@ -138,6 +151,54 @@ function trackGroups(play) {
     // attackers first, like `ids`: the timeline reads top-down, so the runs should too
     rec.runs.sort((a, b) => a.t0 - b.t0 || order(a.id) - order(b.id) || String(a.id).localeCompare(String(b.id)));
   }
+  return out;
+}
+
+/**
+ * The throws in a play, read out of the disc's ownership timeline.
+ *
+ * Two consecutive *owned* states naming different players are a throw: the first names the
+ * thrower, the second the receiver, and the gap between them is the flight. A state naming
+ * nobody in between does not break it — that is a release, which is what a throw is — but a
+ * disc that is simply put down and picked up again by the same player is not a throw.
+ *
+ * Nothing here is stored: the file keeps ownership and the airborne path, and everything the
+ * editor shows about throws (the box in the timeline, the receiver standing still after the
+ * catch) is derived from those two.
+ */
+function throwsIn(play) {
+  const states = [...((play && play.disc && play.disc.states) || [])].sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let last = null; // the last state that named somebody
+  let release = null; // the most recent state that named nobody
+  for (const [t, who] of states) {
+    if (!who) {
+      if (last) release = t;
+      continue;
+    }
+    if (last && last.who !== who && t > last.t + 1e-9) {
+      // A release is the throw: the flight starts there, not when the thrower first got the
+      // disc. Without one (a disc handed straight over in the file) the gap is the throw.
+      const t0 = release !== null && release >= last.t ? release : last.t;
+      out.push({ from: last.who, to: who, t0: r2(t0), t1: r2(t) });
+    }
+    last = { t, who };
+    release = null;
+  }
+  return out;
+}
+
+/**
+ * When each player caught a throw, in seconds. A player holding the disc stands still — the
+ * pivot is the whole point — so from the catch onwards their drawn motion is dead, even
+ * though the keys stay in the file. This is the "gray out the rest of the animation" rule,
+ * expressed once, here, so the field, the timeline and the tests all read the same map.
+ *
+ * The *earliest* catch wins: a player who catches twice is standing still from the first.
+ */
+function caughtAt(play) {
+  const out = new Map();
+  for (const th of throwsIn(play)) if (!out.has(th.to)) out.set(th.to, th.t1);
   return out;
 }
 
@@ -159,8 +220,13 @@ function poseAt(play, t) {
   const time = clamp(isNum(t) ? t : 0, 0, duration);
   const where = new Map();
   const entities = [];
+  // A receiver's clock stops at the catch: the throw ends their track, so the pose holds
+  // there instead of carrying on to keyframes that are no longer part of the play.
+  const caught = caughtAt(play);
   for (const e of play.entities) {
-    const p = lerpStops(withStart(e.start, e.waypoints), time) || e.start;
+    const stop = caught.get(e.id);
+    const local = stop === undefined ? time : Math.min(time, stop);
+    const p = lerpStops(withStart(e.start, e.waypoints), local) || e.start;
     where.set(e.id, p);
     entities.push({ id: e.id, team: e.team, x: p[0], y: p[1], facing: e.facing || 0 });
   }
@@ -583,6 +649,8 @@ function validate(data) {
     GltError,
     createPlay,
     poseAt,
+    throwsIn,
+    caughtAt,
     trackGroups,
     nextGroup,
     normalize,

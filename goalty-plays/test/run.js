@@ -21,6 +21,7 @@
     'path.js',
     'test/roundtrip.test.js',
     'test/path.test.js',
+    'test/throws.test.js',
     'test/scene.test.js',
   ];
 
