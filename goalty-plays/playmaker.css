@@ -109,6 +109,28 @@ body {
   background: transparent;
 }
 
+/* Zoom-on-goal toggle. The label is the only affordance, so both states carry ink —
+   dark grey while the pitch is at its normal size, light grey once the goal crop is on. */
+#zoomGoalBtn {
+  background: #4a5568;
+  border-color: #384152;
+  color: #f8fafc;
+}
+
+#zoomGoalBtn:hover:not(:disabled) {
+  border-color: #f8fafc;
+}
+
+#zoomGoalBtn[aria-pressed='true'] {
+  background: #d8dfe7;
+  border-color: #9aa5b4;
+  color: var(--ink);
+}
+
+#zoomGoalBtn[aria-pressed='true']:hover:not(:disabled) {
+  border-color: #4a5568;
+}
+
 .size {
   display: flex;
   align-items: center;
@@ -145,6 +167,14 @@ body {
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   display: block;
+}
+
+/* Zoom on goal: the board takes the whole viewport and the viewBox crops it, so the
+   pitch ends up exactly half the window wide with its goal edge on the bottom. */
+#board.is-zoomed {
+  width: 100%;
+  height: 100%;
+  max-width: none;
 }
 
 #board text {

@@ -92,6 +92,37 @@ test('a freshly created play round-trips', () => {
   );
 });
 
+test('a fresh play starts 4v4 in a goal-area set', () => {
+  const play = createPlay('set');
+  const layout = getLayout('usa-4v4-rect');
+  const start = (id) => play.entities.find((e) => e.id === id).start;
+  const cy = layout.width / 2;
+  const [leftPole, rightPole] = [16, 10]; // screen-side poles: the goal is drawn at the bottom
+  assert.deepEqual(start('o1'), [27.67, cy], 'o1: 5 yd north of the brick');
+  assert.deepEqual(start('o2'), [30.67, leftPole + 1], 'o2: 2 yd north of the brick, 1 yd left of the left pole');
+  assert.deepEqual(start('o3'), [30.67, rightPole - 1], 'o3: 2 yd north of the brick, 1 yd right of the right pole');
+  assert.deepEqual(start('o4'), [41, cy], 'o4: 1 yd south of the reverse brick');
+  assert.deepEqual(layout.brick, [32.666666666666664, cy]);
+  assert.deepEqual(layout.reverseBrick, [40, cy]);
+  // every defender touches their attacker and stands on the goal side of them
+  for (const n of [1, 2, 3, 4]) {
+    const o = start(`o${n}`);
+    const d = start(`d${n}`);
+    const gap = Math.hypot(d[0] - o[0], d[1] - o[1]);
+    assert.ok(Math.abs(gap - 1.4) < 0.02, `d${n} is tangent to o${n} (${gap.toFixed(2)} yd)`);
+    const toBrick = (p) => Math.hypot(p[0] - layout.reverseBrick[0], p[1] - layout.reverseBrick[1]);
+    assert.ok(toBrick(d) < toBrick(o), `d${n} is between o${n} and the reverse brick`);
+  }
+  // no two markers overlap, and no attacker is closer to a wrong defender than that
+  for (let i = 0; i < play.entities.length; i += 1) {
+    for (let j = i + 1; j < play.entities.length; j += 1) {
+      const a = play.entities[i].start;
+      const b = play.entities[j].start;
+      assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) > 1.38, `${play.entities[i].id}/${play.entities[j].id} overlap`);
+    }
+  }
+});
+
 withExample('pretty output parses to the same play as compact output', () => {
   const play = parse(exampleText).play;
   assert.deepEqual(parse(serialize(play, { pretty: true })).play, play);

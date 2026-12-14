@@ -73,6 +73,28 @@ scoring arrow, no text — every colour and every label on screen belongs to a p
 The goal line between the posts is drawn at normal line weight like everything else.
 `scene.js` emits geometry only, so `fieldMarkup()` contains no `<text>` at all.
 
+### How markers are drawn and grabbed
+
+`MARKER` holds the only sizes: a player marker is a **1 yd** radius circle and the disc
+is `(0.64 * 2) / 3` ≈ **0.43 yd** — both multiplied by the view-only size slider
+(0.6–2×, default 0.7). Nothing else is hard-coded.
+
+The **grab area is the drawn shape**, not an inflated blob: the invisible `<circle
+class="hit">` / `class="disc-hit">` elements use exactly the drawn radius, and
+`pickAt()` in `playmaker.js` resolves a press to the **nearest centre** within that
+radius, disc first on a tie because it is drawn on top. Two consequences worth keeping:
+
+- A press just outside a marker selects nothing, so "I clicked near O1" can never nudge O1.
+- Paired markers stand 1.4 yd apart and their grab areas touch exactly, so a press on the
+  seam goes to the nearer of the two rather than to whichever element happens to be
+  later in the DOM.
+
+Fingers get **6 px** of extra reach, converted to yards with the current pixels-per-yard
+and applied only for `pointerType !== 'mouse'`, so the target behaves like the drawing on
+a mouse and like a finger on a phone. The disc is handed off when a dropped disc is
+within one player radius + one disc radius + 0.3 yd of a player's centre — i.e. when it
+is touching them.
+
 ---
 
 ## 3. Play object
@@ -190,6 +212,13 @@ const { fieldMarkup, discMarkup, entityMarkup, viewBoxFor, sceneTransform } = Go
 - `createPlay(name) → play` — the 4v4 lineup on the rect layout: exactly four offense
   (`o1`–`o4`) and four defense (`d1`–`d4`). The app never adds or removes players, so the
   roster is always 4 v 4; the format itself still allows up to `LIMITS.entities`.
+  The starting set, in screen terms (goal at the bottom, so north = up-field):
+  `o1` 5 yd north of the brick; `o2` 2 yd north of the brick and 1 yd left of the left
+  pole; `o3` 2 yd north of the brick and 1 yd right of the right pole; `o4` 1 yd south of
+  the reverse brick. Each `dN` stands on the line from `oN` toward the reverse brick at
+  exactly one marker diameter (1.4 yd), so the pair touches without overlapping and the
+  defender is on the goal side. `o1` faces 90° so the disc it carries does not land on the
+  marking defender.
 
 - `layoutForField(field) → layout` — geometry for a play's own `length`/`width`
   (the clear box and goal box keep fixed depths; extra yards join the central zone).

@@ -23,14 +23,34 @@
 
 /**
  * Marker geometry, shared by the renderer and the hit-testing code.
- * The disc is two thirds of its original diameter, so its invisible grab area does not
- * shrink with it: `discHit` stays big enough to tap.
+ * The grab area is the drawn circle exactly — `hit`/`discHit` are not inflated, because an
+ * oversized target makes a click land on the wrong player. Extra room for fingers is
+ * added at pointer time (see `pickAt` in playmaker.js), never baked into the drawing.
  */
-const MARKER = Object.freeze({ radius: 1, hit: 1.6, disc: (0.64 * 2) / 3, discHit: 1 });
+const MARKER = Object.freeze({ radius: 1, disc: (0.64 * 2) / 3 });
 
 const f = (n) => String(Math.round(n * 1000) / 1000);
 const pt = (p) => `${f(p[0])} ${f(p[1])}`;
 const norm = (a) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+/**
+ * viewBox for "zoom on goal": the pitch plus its padding fills half the viewport width,
+ * and its goal edge is pinned to the bottom of the screen, so the far end of the field is
+ * cropped. Counting the padding inside the half is deliberate — the near touchline keeps
+ * the same margin on its left as the far touchline has on its right, instead of one of
+ * them landing on the middle of the window.
+ * It never zooms out — on a window too narrow for half a pitch (a phone) it falls back to
+ * the normal fit, which is already wider than half the viewport.
+ */
+function goalViewBox(layout, widthPx, heightPx, margin = 0.8) {
+  const full = viewBoxFor(layout, true, margin); // left edge + full size, rotated
+  const fit = Math.min(widthPx / full.width, heightPx / full.height);
+  const zoom = Math.max(widthPx / 2 / full.width, fit); // full.width includes the padding
+  const width = widthPx / zoom;
+  const height = heightPx / zoom;
+  // Same left edge, same shape as the viewport, bottom edge glued to the goal box.
+  return { x: full.x, y: full.y + full.height - height, width, height };
+}
 
 /** viewBox that contains the field, rotated if asked, plus a small margin. */
 function viewBoxFor(layout, rotate = false, margin = 0.8) {
@@ -123,7 +143,7 @@ function esc(s) {
 function discMarkup() {
   const r = MARKER.disc;
   return (
-    `<circle class="disc-hit" r="${f(MARKER.discHit)}"/>` +
+    `<circle class="disc-hit" r="${f(r)}"/>` +
     `<circle class="disc" r="${f(r)}"/>` +
     `<circle class="disc-hub" r="${f(r * 0.32)}"/>`
   );
@@ -134,7 +154,7 @@ function entityMarkup(entity) {
   const team = TEAM[entity.team];
   const r = MARKER.radius;
   return (
-    `<circle class="hit" r="${f(MARKER.hit)}"/>` +
+    `<circle class="hit" r="${f(r)}"/>` +
     `<circle class="halo" r="${f(r + 0.42)}"/>` +
     `<circle class="marker" r="${f(r)}" fill="${team.fill}" stroke="${team.stroke}"/>` +
     `<text class="tag" y="0.3">${esc(entity.team)}${esc(entity.label)}</text>`
@@ -145,6 +165,7 @@ function entityMarkup(entity) {
     TEAM,
     MARKER,
     viewBoxFor,
+    goalViewBox,
     sceneTransform,
     fieldMarkup,
     arcPath,

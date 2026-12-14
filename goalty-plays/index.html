@@ -16,7 +16,7 @@
       <!-- No title bar, no footer: the field is the page. Controls float over empty
            space so nothing eats into the board's zoom.
            The rosters are fixed at four per side, so there is nothing to add or delete —
-           only the view controls live here. -->
+           only the view controls live here: player size and the zoom-on-goal crop. -->
       <div class="toolbar" role="group" aria-label="View options">
         <label class="size">
           <span class="sr">Player size</span>
@@ -30,6 +30,9 @@
             aria-label="Player size"
           />
         </label>
+        <button id="zoomGoalBtn" type="button" class="btn ghost" aria-pressed="false">
+          Zoom on goal
+        </button>
         <button id="resetBtn" type="button" class="btn ghost">Reset</button>
       </div>
 

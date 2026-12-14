@@ -58,20 +58,62 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 /* ------------------------------------------------------------------- create */
 
+/** Two markers this far apart read as touching at the default player size. */
+const TOUCH = 1.4; // yards: 2 x MARKER.radius (1 yd) x the default 0.7 view scale
+
+/**
+ * Where a defender stands: between an attacker and the reverse brick, touching the
+ * attacker but never overlapping them. North/south below are SCREEN directions —
+ * the field is drawn goal-at-the-bottom, so north is up-field, away from the goal.
+ */
+function markSpot(attacker, reverseBrick) {
+  const dx = reverseBrick[0] - attacker[0];
+  const dy = reverseBrick[1] - attacker[1];
+  const len = Math.hypot(dx, dy);
+  if (!len) return [attacker[0], attacker[1]];
+  return [attacker[0] + (dx / len) * TOUCH, attacker[1] + (dy / len) * TOUCH];
+}
+
+const deg = (from, to) => {
+  const a = (Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI;
+  return (a + 360) % 360;
+};
+
 /** A ready-to-edit 4v4 play on the rect layout. */
 function createPlay(name = 'Untitled play') {
   const layout = getLayout('usa-4v4-rect');
   const cy = layout.width / 2;
-  const entities = [
-    { id: 'o1', team: 'O', label: '1', start: [8, cy], facing: 0, waypoints: [] },
-    { id: 'o2', team: 'O', label: '2', start: [6, cy - 6], facing: 0, waypoints: [] },
-    { id: 'o3', team: 'O', label: '3', start: [18, cy - 7], facing: 0, waypoints: [] },
-    { id: 'o4', team: 'O', label: '4', start: [18, cy + 7], facing: 0, waypoints: [] },
-    { id: 'd1', team: 'D', label: '1', start: [11, cy], facing: 180, waypoints: [] },
-    { id: 'd2', team: 'D', label: '2', start: [9, cy - 6], facing: 180, waypoints: [] },
-    { id: 'd3', team: 'D', label: '3', start: [21, cy - 8], facing: 180, waypoints: [] },
-    { id: 'd4', team: 'D', label: '4', start: [21, cy + 8], facing: 180, waypoints: [] },
+  const brick = layout.brick;
+  const reverseBrick = layout.reverseBrick;
+  // The hoop posts are stored low-y first, and low y is drawn on the RIGHT of the
+  // screen (the scene rotates 90 degrees), so the screen-left pole is the larger y.
+  const leftPole = Math.max(layout.hoopPosts[0][1], layout.hoopPosts[1][1]);
+  const rightPole = Math.min(layout.hoopPosts[0][1], layout.hoopPosts[1][1]);
+  const spots = [
+    [brick[0] - 5, cy], // 1: 5 yd north of the brick
+    [brick[0] - 2, leftPole + 1], // 2: 2 yd north of the brick, 1 yd left of the left pole
+    [brick[0] - 2, rightPole - 1], // 3: 2 yd north of the brick, 1 yd right of the right pole
+    [reverseBrick[0] + 1, cy], // 4: 1 yd south of the reverse brick
   ];
+  const at = ([x, y]) => [r2(x), r2(y)];
+  const entities = spots.map((spot, i) => {
+    const n = i + 1;
+    // `facing` only decides which side the disc sits on. Facing the goal would park the
+    // disc on top of the marking defender, so the carrier holds it out to the side.
+    return { id: `o${n}`, team: 'O', label: String(n), start: at(spot), facing: n === 1 ? 90 : 0, waypoints: [] };
+  });
+  spots.forEach((spot, i) => {
+    const n = i + 1;
+    const mark = markSpot(spot, reverseBrick);
+    entities.push({
+      id: `d${n}`,
+      team: 'D',
+      label: String(n),
+      start: at(mark),
+      facing: r1(deg(mark, spot)), // defenders face the attacker they are marking
+      waypoints: [],
+    });
+  });
   return normalize({
     format: FORMAT,
     version: VERSION,

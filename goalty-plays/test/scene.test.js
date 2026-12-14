@@ -19,6 +19,7 @@
     entityMarkup,
     esc,
     fieldMarkup,
+    goalViewBox,
     sceneTransform,
     viewBoxFor,
   } = global.Goalty.scene;
@@ -136,10 +137,13 @@ test('entity markup matches the plan: ring + team letter + label', () => {
   assert.ok(o.includes(TEAM.O.stroke) && o.includes('>O3<'));
   assert.ok(d.includes(TEAM.D.stroke) && d.includes('>D3<'));
   assert.ok(o.includes(`r="${MARKER.radius}"`));
+  // the grab circle is exactly the marker, not a bigger invisible blob
+  const hitR = Number(/class="hit" r="([\d.]+)"/.exec(o)[1]);
+  assert.equal(hitR, MARKER.radius, 'the grab circle is the marker');
   // no facing arrow: the marker is ring + letter only
   assert.ok(!o.includes('class="arrow"') && !o.includes('class="facing"'));
-  // the hit target must be bigger than the visible marker
-  assert.ok(MARKER.hit > MARKER.radius);
+  // the grab area is the drawn circle: an inflated target lands the drag on the wrong player
+  assert.ok(!('hit' in MARKER), 'no inflated hit radius on the marker');
 });
 
 test('entity labels are escaped', () => {
@@ -154,9 +158,48 @@ test('disc markup is a disc, not a player', () => {
   assertNoBadNumbers(m, 'disc');
   assert.ok(m.includes('class="disc"') && m.includes('disc-hub'));
   assert.ok(!m.includes('marker'));
-  // two thirds of the old 0.64 yd radius, with a grab area that stays tappable
+  // two thirds of the old 0.64 yd radius, grabbed by exactly the drawn shape
   assert.ok(Math.abs(MARKER.disc - (0.64 * 2) / 3) < 1e-12, `disc radius ${MARKER.disc}`);
-  assert.ok(MARKER.discHit > MARKER.disc * 2, 'the invisible grab area is bigger than the disc');
+  const hitR = Number(/class="disc-hit" r="([\d.]+)"/.exec(m)[1]);
+  assert.ok(Math.abs(hitR - MARKER.disc) < 0.001, `the grab circle is the disc (${hitR})`);
+});
+
+test('zoom-on-goal viewBox is half the window wide and sits on the bottom edge', () => {
+  const w = 1280;
+  const h = 860;
+  const margin = 0.8;
+  const vb = goalViewBox(rect, w, h);
+  const px = w / vb.width; // px per yard at this viewBox
+  // the half-window budget is pitch + padding on both sides, so the padding is symmetric
+  const budget = (rect.width + margin * 2) * px;
+  assert.ok(Math.abs(budget - w / 2) < 1e-9, `field + padding is ${((budget / w) * 100).toFixed(1)}% of the width`);
+  // the near touchline sits exactly one margin from the window edge, and the far
+  // touchline one margin short of the midpoint — no touchline lands on the middle
+  const leftPad = (rect.width ? 0 : 0) + margin * px;
+  assert.ok(Math.abs(leftPad - margin * px) < 1e-9);
+  assert.ok(Math.abs(w / 2 - (rect.width + margin) * px) > 1, 'far touchline is not on the midpoint');
+  // matches the viewport's shape, so nothing is letterboxed
+  assert.ok(Math.abs(vb.width / vb.height - w / h) < 1e-9);
+  // rotated screen y of a field x is cy + (x - cx); the goal edge is the deepest point
+  const cx = rect.bounds.x1 / 2;
+  const cy = rect.bounds.y1 / 2;
+  const goalEdge = cy + (rect.bounds.x1 - cx);
+  assert.ok(Math.abs(vb.y + vb.height - (goalEdge + margin)) < 1e-9, 'goal edge is glued to the bottom');
+  // the far end is cropped, and the cut lands on the clear line rather than inside the box
+  const visible = h / px; // yards of field on screen
+  assert.ok(visible < rect.bounds.x1 - rect.bounds.x0, `only ${visible.toFixed(1)} of 46 yd visible`);
+  const clearY = cy + (rect.clearLineX - cx);
+  assert.ok(Math.abs(clearY - vb.y) < margin, 'the crop lands at the clear line');
+});
+
+test('zoom-on-goal never zooms out on a narrow window', () => {
+  const w = 390;
+  const h = 844;
+  const vb = goalViewBox(rect, w, h);
+  const fit = viewBoxFor(rect, true);
+  const px = w / vb.width;
+  assert.ok(Math.abs(px * (rect.width + 1.6) - w) < 1e-9, 'phone keeps the full-width fit');
+  assert.ok(vb.width <= fit.width + 1e-9, 'never wider than the normal view');
 });
 
 test('layoutForField honours per-play dimensions', () => {

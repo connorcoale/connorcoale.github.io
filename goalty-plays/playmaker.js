@@ -28,6 +28,7 @@
     discMarkup,
     entityMarkup,
     fieldMarkup,
+    goalViewBox,
     sceneTransform,
     viewBoxFor,
   } = G.scene;
@@ -49,7 +50,14 @@ const SCALE_MIN = 0.6;
 const SCALE_MAX = 2;
 const SCALE_STEP = 0.1;
 const SCALE_DEFAULT = SCALE_MIN + SCALE_STEP;
+const zoomGoalBtn = document.getElementById('zoomGoalBtn');
 const resetBtn = document.getElementById('resetBtn');
+
+/** Screen pixels per field unit, refreshed by renderField(); used for finger slop. */
+let pxPerYard = 1;
+
+/** A finger is wider than a mouse: allow this much extra reach, in pixels. */
+const HIT_SLOP_PX = 6;
 
 /** The field is always vertical: 90° clockwise, so +x (toward the goal) points down. */
 const ROTATE = true;
@@ -59,6 +67,8 @@ const state = {
   selected: null,
   /** Player marker scale, a view-only control (never serialized). */
   scale: SCALE_DEFAULT,
+  /** Zoom the pitch to half the viewport width, goal edge pinned to the bottom. View-only. */
+  zoomGoal: false,
 };
 
 /** @type {{id: string, dx: number, dy: number, moved: boolean, from: number[]} | null} */
@@ -80,8 +90,13 @@ function renderAll() {
 
 function renderField() {
   const l = layout();
-  const vb = viewBoxFor(l, ROTATE);
+  board.classList.toggle('is-zoomed', state.zoomGoal);
+  const vb = state.zoomGoal
+    ? goalViewBox(l, board.clientWidth, board.clientHeight)
+    : viewBoxFor(l, ROTATE);
+  board.setAttribute('preserveAspectRatio', state.zoomGoal ? 'xMinYMax meet' : 'xMinYMid meet');
   board.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
+  pxPerYard = (board.clientWidth || board.getBoundingClientRect().width) / vb.width || 1;
   board.setAttribute('aria-label', `Goaltimate field, ${l.name}, ${r2(l.length)} by ${r2(l.width)} yards`);
   scene.setAttribute('transform', sceneTransform(l, ROTATE));
   fieldLayer.innerHTML = fieldMarkup(l, { rotate: ROTATE });
@@ -174,6 +189,7 @@ function setSelected(id) {
 
 function syncControls() {
   sizeRange.value = String(state.scale);
+  zoomGoalBtn.setAttribute('aria-pressed', String(state.zoomGoal));
 }
 
 function updateStatus() {
@@ -215,16 +231,38 @@ function toField(evt) {
   return [p.x, p.y];
 }
 
+/**
+ * What is under the pointer. Sizes are the drawn ones, plus a little slop for fingers;
+ * the nearest centre wins, so two touching markers never hand the drag to the wrong one
+ * (which is what happens when you just take whatever element happens to be on top).
+ */
+function pickAt(p, slopYd) {
+  const radius = MARKER.radius * state.scale;
+  let best = null;
+  let bestD = Infinity;
+  for (const e of state.play.entities) {
+    const d = Math.hypot(p[0] - e.start[0], p[1] - e.start[1]);
+    if (d <= radius + slopYd && d < bestD) {
+      bestD = d;
+      best = e.id;
+    }
+  }
+  const [dx, dy] = discPosition();
+  const dd = Math.hypot(p[0] - dx, p[1] - dy);
+  if (dd <= MARKER.disc + slopYd && dd <= bestD) best = 'disc'; // the disc is drawn on top
+  return best;
+}
+
 board.addEventListener('pointerdown', (evt) => {
   if (!evt.isPrimary || evt.button > 0) return;
-  const hit = evt.target.closest('[data-id]');
-  if (!hit) {
+  const p = toField(evt);
+  if (!p) return;
+  const slop = evt.pointerType === 'mouse' ? 0 : HIT_SLOP_PX / pxPerYard;
+  const id = pickAt(p, slop);
+  if (!id) {
     setSelected(null);
     return;
   }
-  const id = hit.getAttribute('data-id');
-  const p = toField(evt);
-  if (!p) return;
   const cur = id === 'disc' ? discPosition() : byId(id).start;
   drag = { id, dx: cur[0] - p[0], dy: cur[1] - p[1], moved: false, from: [...cur] };
   setSelected(id);
@@ -273,7 +311,8 @@ function endDrag(evt) {
 
   if (finished.id === 'disc' && finished.moved) {
     const drop = discPosition();
-    const near = nearestEntity(drop, 2.4);
+    // "On the player" means touching: one player radius plus one disc radius, plus a nudge.
+    const near = nearestEntity(drop, MARKER.radius * state.scale + MARKER.disc + 0.3);
     if (near) {
       assignDisc(near.id, drop);
       renderDisc();
@@ -392,6 +431,17 @@ sizeRange.addEventListener('input', () => {
   const v = Number(sizeRange.value);
   state.scale = Number.isFinite(v) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, v)) : SCALE_DEFAULT;
   renderEntities();
+});
+zoomGoalBtn.addEventListener('click', () => {
+  state.zoomGoal = !state.zoomGoal;
+  syncControls();
+  renderField();
+  // The marker size did not change, but the pitch did — everything else is unaffected.
+  coordChip.textContent = '';
+});
+// Zoom is the only mode whose viewBox depends on the window, so it needs a re-measure.
+window.addEventListener('resize', () => {
+  if (state.zoomGoal) renderField();
 });
 resetBtn.addEventListener('click', () => {
   state.play = createPlay('Untitled play');
