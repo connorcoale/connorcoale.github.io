@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Playmaker tests</title>
+    <style>
+      :root {
+        --mint: #c2e5d3;
+        --teal: lightseagreen;
+        --ink: #14342b;
+        --muted: #5b7a70;
+        --bad: #b3261e;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 1.5rem clamp(1rem, 4vw, 3rem) 4rem;
+        font-family: 'PT Sans', system-ui, sans-serif;
+        color: var(--ink);
+        background: #f6fbf8;
+        line-height: 1.5;
+      }
+      h1 { font-size: 1.35rem; margin: 0 0 0.25rem; }
+      p.lede { margin: 0 0 1.5rem; color: var(--muted); font-size: 0.92rem; }
+      code { background: #e6f2ec; padding: 0.1em 0.35em; border-radius: 4px; }
+      #summary {
+        display: inline-block;
+        padding: 0.4rem 0.85rem;
+        border-radius: 999px;
+        font-weight: 700;
+        background: var(--mint);
+        margin-bottom: 1.25rem;
+      }
+      #summary[data-state='pass'] { background: var(--mint); }
+      #summary[data-state='fail'] { background: #fbd9d6; color: var(--bad); }
+      #summary[data-state='running'] { background: #e8eef0; color: var(--muted); }
+      ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; max-width: 62rem; }
+      li {
+        display: grid;
+        grid-template-columns: 3.1rem 1fr auto;
+        gap: 0.75rem;
+        align-items: baseline;
+        padding: 0.35rem 0.6rem;
+        border-radius: 6px;
+        font-size: 0.92rem;
+      }
+      li:nth-child(odd) { background: #ffffff; }
+      li[data-state='fail'] { background: #fdf0ef; }
+      li[data-state='skip'] { color: var(--muted); }
+      .mark { font-family: ui-monospace, Menlo, monospace; font-size: 0.78rem; letter-spacing: 0.04em; }
+      li[data-state='pass'] .mark { color: #17795e; }
+      li[data-state='fail'] .mark { color: var(--bad); font-weight: 700; }
+      .ms { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.8rem; }
+      pre.detail {
+        grid-column: 2 / -1;
+        margin: 0.35rem 0 0.2rem;
+        padding: 0.55rem 0.7rem;
+        background: #fff3cd;
+        border: 1px solid #f0d78a;
+        border-radius: 6px;
+        font-size: 0.8rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Goaltimate Playmaker — tests</h1>
+    <p class="lede">
+      The same suite as <code>./test/run.sh</code>. No server and no build step: this page
+      works opened straight from disk. The tests that read
+      <code>examples/clear-side-pick-and-roll.glt</code> skip here, because a browser can't
+      read local files — run <code>./test/run.sh</code> for the full set.
+    </p>
+
+    <div id="summary" data-state="running">running…</div>
+    <ol id="results"></ol>
+
+    <!-- Classic scripts, dependency order, exactly like the app. -->
+    <script src="harness.js"></script>
+    <script src="env.js"></script>
+    <script src="../field.js"></script>
+    <script src="../format.js"></script>
+    <script src="../scene.js"></script>
+    <script src="roundtrip.test.js"></script>
+    <script src="scene.test.js"></script>
+
+    <script>
+      (function () {
+        var T = window.GoaltyTest;
+        var env = T.env;
+        var summary = document.getElementById('summary');
+        var list = document.getElementById('results');
+
+        function row(result) {
+          var li = document.createElement('li');
+          var state = result.skipped ? 'skip' : result.ok ? 'pass' : 'fail';
+          li.dataset.state = state;
+
+          var mark = document.createElement('span');
+          mark.className = 'mark';
+          mark.textContent = state === 'pass' ? 'ok' : state === 'skip' ? 'skip' : 'FAIL';
+
+          var name = document.createElement('span');
+          name.textContent = result.name;
+
+          var ms = document.createElement('span');
+          ms.className = 'ms';
+          ms.textContent = result.skipped ? result.skipped : result.ms + 'ms';
+
+          li.append(mark, name, ms);
+          if (result.error) {
+            var detail = document.createElement('pre');
+            detail.className = 'detail';
+            detail.textContent = env.describeError(result.error);
+            li.append(detail);
+          }
+          return li;
+        }
+
+        T.run({ onResult: function (r) { list.append(row(r)); } })
+          .then(function (result) {
+            summary.dataset.state = result.ok ? 'pass' : 'fail';
+            var skipped = result.skipped ? ', ' + result.skipped + ' skipped' : '';
+            summary.textContent = result.ok
+              ? result.passed + '/' + result.total + ' passed' + skipped + ' — ' + env.engine
+              : result.failed + ' of ' + result.total + ' failed — ' + env.engine;
+            document.title = (result.ok ? 'PASS' : 'FAIL') + ' ' + result.passed + '/' + result.total + ' — Playmaker tests';
+            if (!result.ok) console.error('failed tests', result.failures);
+          })
+          .catch(function (error) {
+            summary.dataset.state = 'fail';
+            summary.textContent = 'the suite did not run';
+            var li = row({ name: 'suite', ok: false, error: error, ms: 0 });
+            li.dataset.state = 'fail';
+            list.append(li);
+          });
+      })();
+    </script>
+  </body>
+</html>

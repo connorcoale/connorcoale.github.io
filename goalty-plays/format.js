@@ -2,19 +2,28 @@
  * Goalty Playmaker — .glt play file format (Milestone 0)
  *
  * Pure data: validate / normalize / serialize / parse. No DOM, no globals, so the
- * exact same code runs in the page and under `node --test`.
+ * exact same code runs in the page and in the test suite.
  *
  * A play is a plain object (see FORMAT.md). Everything the renderer needs is here:
  * field reference, duration, entities with start + timed waypoints, and the disc's
  * ownership timeline plus its airborne path.
+ *
+ * Loaded as a CLASSIC script after field.js (no ES modules, so file:// works);
+ * publishes to `window.Goalty.format`.
  */
 
-import { LAYOUT_IDS, UNITS, clampToField, fieldRef, getLayout } from './field.js';
+(function (global) {
+  'use strict';
 
-export const FORMAT = 'goaltimate-play';
-export const VERSION = 1;
+  const G = (global.Goalty = global.Goalty || {});
 
-export const LIMITS = Object.freeze({
+  // field.js must be loaded first; a wrong script order fails loudly here.
+  const { LAYOUT_IDS, UNITS, clampToField, fieldRef, getLayout, layoutForField } = G.field;
+
+  const FORMAT = 'goaltimate-play';
+const VERSION = 1;
+
+const LIMITS = Object.freeze({
   entities: 20,
   waypoints: 200,
   discStates: 400,
@@ -32,7 +41,7 @@ const TEAMS = ['O', 'D'];
 const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,15}$/;
 const KNOWN_TOP = ['format', 'version', 'name', 'meta', 'field', 'duration', 'entities', 'disc'];
 
-export class GltError extends Error {
+class GltError extends Error {
   constructor(message, problems = []) {
     super(message);
     this.name = 'GltError';
@@ -50,7 +59,7 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /* ------------------------------------------------------------------- create */
 
 /** A ready-to-edit 4v4 play on the rect layout. */
-export function createPlay(name = 'Untitled play') {
+function createPlay(name = 'Untitled play') {
   const layout = getLayout('usa-4v4-rect');
   const cy = layout.width / 2;
   const entities = [
@@ -81,7 +90,7 @@ export function createPlay(name = 'Untitled play') {
  * Never throws on fixable problems: clamps, drops, sorts, and reports `warnings`.
  * Throws GltError only when the document is not a usable play at all.
  */
-export function normalize(input) {
+function normalize(input) {
   const warnings = [];
   const warn = (msg) => warnings.push(msg);
 
@@ -131,7 +140,7 @@ export function normalize(input) {
     warn(`Field units ${JSON.stringify(rawField.units)} ignored; all coordinates are in ${UNITS}.`);
   }
   // Effective layout: base geometry, resized to the play's own dimensions.
-  const layout = layoutFor(field);
+  const layout = layoutForField(field);
 
   // --- scalars -----------------------------------------------------------
   const duration = bounded(
@@ -329,38 +338,10 @@ function pointInLayout(layout, raw, warn, label) {
   return [x, y];
 }
 
-/** Base layout geometry with the play's own length/width applied. */
-function layoutFor(field) {
-  const base = getLayout(field.layout);
-  if (base.length === field.length && base.width === field.width) return base;
-  // Re-derive with resized bounds (leagues vary by a couple of yards).
-  const scaled = { ...base, length: field.length, width: field.width };
-  const kx = field.length / base.length;
-  const ky = field.width / base.width;
-  return {
-    ...scaled,
-    bounds: {
-      x0: 0,
-      y0: 0,
-      x1: field.length,
-      y1: field.width,
-      ...(base.shape === 'circle'
-        ? { cx: field.length / 2, cy: field.width / 2, r: Math.min(field.length, field.width) / 2 }
-        : {}),
-    },
-    center: [field.length / 2, field.width / 2],
-    clearLineX: base.clearLineX * kx,
-    goalLineX: base.goalLineX * kx,
-    brick: [base.brick[0] * kx, base.brick[1] * ky],
-    reverseBrick: [base.reverseBrick[0] * kx, base.reverseBrick[1] * ky],
-    hoopPosts: base.hoopPosts.map(([x, y]) => [x * kx, y * ky]),
-  };
-}
-
 /* --------------------------------------------------------------- serialize */
 
 /** Deterministic, compact JSON. Same play always serializes to the same bytes. */
-export function serialize(play, { pretty = false } = {}) {
+function serialize(play, { pretty = false } = {}) {
   const { play: p } = normalize(play);
   const out = {
     format: FORMAT,
@@ -387,7 +368,7 @@ export function serialize(play, { pretty = false } = {}) {
 }
 
 /** Parse file text into `{ play, warnings }`. Throws GltError with a readable message. */
-export function parse(text) {
+function parse(text) {
   if (typeof text !== 'string' || !text.trim()) {
     throw new GltError('Empty file.');
   }
@@ -401,7 +382,7 @@ export function parse(text) {
 }
 
 /** Validate without throwing. Returns `{ ok, errors, warnings, play }`. */
-export function validate(data) {
+function validate(data) {
   try {
     const { play, warnings } = normalize(data);
     return { ok: true, errors: [], warnings, play };
@@ -412,3 +393,16 @@ export function validate(data) {
     throw err;
   }
 }
+
+  G.format = Object.freeze({
+    FORMAT,
+    VERSION,
+    LIMITS,
+    GltError,
+    createPlay,
+    normalize,
+    serialize,
+    parse,
+    validate,
+  });
+})(globalThis);

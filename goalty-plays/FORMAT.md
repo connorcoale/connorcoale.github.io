@@ -38,10 +38,11 @@ increasing `x` is increasing progress, and `x < 10` is the clear box — which m
 
 ## 2. Field layouts
 
-Layouts are data in [`field.js`](field.js). A league variant is a new layout id, not
-a new file format and not a fork.
+The field is data in [`field.js`](field.js) — a layout object the renderer consumes,
+never hardcoded SVG paths. There is **one** layout: `usa-4v4-rect`. A league variant
+is a data edit (or a new layout object), not a new file format and not a fork.
 
-### `usa-4v4-rect` (default, source-verified)
+### `usa-4v4-rect` (the only layout, source-verified)
 
 | Element | Value |
 |---|---|
@@ -53,21 +54,24 @@ a new file format and not a fork.
 | Hoop posts | `(34, 10)` and `(34, 16)` |
 | Front brick | 4 ft (1.333 yd) in front of the hoop → `(32.667, 13)` |
 | Reverse brick | 6 yd behind the hoop → `(40, 13)` |
-| Key arc | arc through both posts and the front brick (apex in the central zone) |
-| Goal arc | arc through both posts and the reverse brick (apex in the goal box) |
+| Key arc | half-ellipse on the 22 ft base, apex on the front brick (bulges into the central zone) |
+| Goal arc | half-ellipse on the 22 ft base, apex on the reverse brick (bulges into the goal box) |
 
 The play file stores `length`/`width`, so a 44- or 48-yd league variant is a data
 edit. Any resize scales the lines, bricks and posts proportionally.
 
-### `traditional-circle` (draft, approximate)
+Derived, not hand-written: `keyArc` / `goalArc` are computed by `halfOval()` from the
+base half-width and the apex depth, so each arc lands exactly on its brick. The areas
+are 22 ft (7.33 yd) wide on the goal line — 2 ft past each end of the 18 ft hoop — and
+share the same two base points; only the apex differs.
 
-45 yd diameter circle, 10 yd deep clear band, hoop (6 yd wide, 3.66 yd apex) at
-`x = 35`, 8 yd deep half-oval goal area. Marked `confidence: 'approximate'` in
-`field.js` — it exists to prove the renderer is data-driven and is **not** the v1
-default. See `goalty-rules.md` §3.3 for why the numbers are fuzzy.
+### How the field is drawn
 
-Derived, not hand-written: `keyArc` / `goalArc` are computed by `arcThrough()` from
-posts + brick so the arcs always pass through all three points.
+The pitch is **white and unlabelled**: black outline, dotted black clear line, the two
+arcs, the hoop with end hooks and the two brick dots. No zone tints, no goal line, no
+scoring arrow, no text — every colour and every label on screen belongs to a player.
+The goal line between the posts is drawn at normal line weight like everything else.
+`scene.js` emits geometry only, so `fieldMarkup()` contains no `<text>` at all.
 
 ---
 
@@ -105,7 +109,7 @@ posts + brick so the arcs always pass through all three points.
 | `version` | Integer. Readers **reject** versions newer than they understand rather than guessing. |
 | `duration` | Playback seconds, clamped to `0.1 … 30`. Default `10`. |
 | `entities[].start` | Position when no waypoint governs `t`. |
-| `entities[].facing` | Degrees clockwise from `+x`, normalized to `[0, 360)`. Drives the arrow. |
+| `entities[].facing` | Degrees clockwise from `+x`, normalized to `[0, 360)`. Sets which side of the player the disc sits on; no arrow is drawn. When a dropped disc snaps to a player, `facing` is rewritten to point at the drop spot, so the disc ends up tangent to the player's circle at the point closest to where it was released. |
 | `entities[].waypoints` | `[t, x, y]`, sorted, unique `t`, `t ∈ [0, duration]`. |
 | `disc.states` | `[t, entityId \| null]`. `null` = in flight. |
 | `disc.flight` | `[t, x, y]` airborne path keyframes. |
@@ -161,30 +165,78 @@ play is ~1.1 KB compact. That determinism is what makes the share-link hash and 
 
 ## 5. API
 
+The page loads four **classic** scripts in dependency order — no ES modules, so
+`index.html` works when opened straight from disk (`file://`) with no server:
+
+```html
+<script defer src="field.js"></script>     <!-- window.Goalty.field -->
+<script defer src="format.js"></script>    <!-- window.Goalty.format -->
+<script defer src="scene.js"></script>     <!-- window.Goalty.scene -->
+<script defer src="playmaker.js"></script> <!-- window.Goalty.app -->
+```
+
 ```js
-import {
-  FORMAT, VERSION, LIMITS, GltError,
-  createPlay, normalize, serialize, parse, validate,
-} from './format.js';
-import { getLayout, fieldRef, clampToField, isInsideField, zoneAt, LAYOUT_IDS } from './field.js';
+const { FORMAT, VERSION, LIMITS, GltError,
+        createPlay, normalize, serialize, parse, validate } = Goalty.format;
+const { getLayout, layoutForField, fieldRef, clampToField,
+        isInsideField, zoneAt, LAYOUT_IDS } = Goalty.field;
+const { fieldMarkup, discMarkup, entityMarkup, viewBoxFor, sceneTransform } = Goalty.scene;
 ```
 
 - `parse(text) → { play, warnings }` — throws `GltError` on unusable files.
 - `normalize(obj) → { play, warnings }` — same, from an object.
 - `serialize(play, { pretty }) → string` — deterministic JSON.
 - `validate(any) → { ok, errors, warnings, play }` — never throws.
-- `createPlay(name) → play` — 4v4 default lineup on the rect layout.
+- `createPlay(name) → play` — the 4v4 lineup on the rect layout: exactly four offense
+  (`o1`–`o4`) and four defense (`d1`–`d4`). The app never adds or removes players, so the
+  roster is always 4 v 4; the format itself still allows up to `LIMITS.entities`.
 
-`format.js` and `field.js` are DOM-free ES modules, so the same code runs in the page
-and under `node --test`.
+- `layoutForField(field) → layout` — geometry for a play's own `length`/`width`
+  (the clear box and goal box keep fixed depths; extra yards join the central zone).
+
+`format.js`, `field.js` and `scene.js` are DOM-free, so the same code runs in the page
+and in the test suite. `scene.js` only ever returns markup strings — the page assigns
+them to `innerHTML` once per field change and then mutates marker transforms during
+drags.
+
+**The no-server rules** (enforced by `file://`, worth not forgetting):
+
+- No `import` / `export`, no `<script type="module">` — browsers fetch modules with a
+  CORS check, and a `file://` document's origin is opaque. Classic `<script src>` is not
+  CORS-checked and works fine.
+- Never `fetch()` or XHR a local file — load plays through `<input type="file">` +
+  `FileReader` (M5). This is also why the browser test page skips the eight tests that
+  read the example `.glt`.
+- `localStorage` is a Firefox-only luxury on `file://` (Chrome denies it) — plays are
+  saved as files, never as browser storage.
+- Workers must be created from a `Blob` URL, not a `file://` path (M6's GIF encoder).
 
 ---
 
 ## 6. Testing
 
 ```bash
-cd goalty-plays && node --test test/
+cd goalty-plays && ./test/run.sh          # 33/33, no installs, no server
 ```
+
+`test/run.sh` uses the JavaScriptCore shell built into macOS
+(`/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc`) and falls
+back to `node` (via a shim that supplies `load`, `print`, `readFile`, `quit`). Force one
+with `ENGINE=node ./test/run.sh`; `npm test` runs the same script.
+
+The suite is classic scripts, like the app, so it also runs **in a browser with no
+server**: open `test/index.html` straight from disk. There the eight tests that read
+`examples/clear-side-pick-and-roll.glt` report themselves as skipped (a browser can't
+read local files); `./test/run.sh` runs all 33.
+
+`test/harness.js` is ~210 lines with zero dependencies: `test`, `assert.ok/equal/
+deepEqual/throws/match`, and the runner. `test/env.js` is the only engine-aware file
+(logging, UTF-8 byte length, fixture reading, exit codes).
+
+Milestone 1 adds `test/scene.test.js`, which renders the field and asserts: no
+`NaN`/`undefined` in any attribute, both arcs reach their brick exactly without
+widening, the field markup carries no text and no zone tints, only the goal line is a
+hoop (no full-width goal line), and entity labels are escaped.
 
 Milestone 0 acceptance: [`examples/clear-side-pick-and-roll.glt`](examples/clear-side-pick-and-roll.glt)
 is hand-written, loads with **zero** warnings, round-trips through

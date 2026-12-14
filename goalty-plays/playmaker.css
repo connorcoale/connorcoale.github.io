@@ -1,0 +1,388 @@
+/* Goalty Playmaker — M1
+   All SVG sizes are in FIELD UNITS (yards). In SVG/CSS, 1px == 1 user unit, so
+   `stroke-width: .12px` means 0.12 yards. Everything scales with the viewBox. */
+
+:root {
+  --mint: #c2e5d3;
+  --teal: lightseagreen;
+  --ink: #0f172a;
+  --muted: #55705f;
+  --o: #1d4ed8;
+  --o-ink: #1e3a8a;
+  --d: #b91c1c;
+  --d-ink: #7f1d1d;
+  --line: #94a3b8;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  font-family: 'PT Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background: #e9f4ee;
+  color: var(--ink);
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+.app {
+  /* The field is the page: the board is absolutely positioned over the viewport and
+     the toolbar floats on top of it. */
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ chrome */
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.toolbar {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem;
+  border-radius: 0.6rem;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(168, 201, 183, 0.7);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  flex-wrap: wrap;
+  max-width: calc(100% - 1rem);
+}
+
+.btn {
+  font: inherit;
+  font-size: 0.82rem;
+  line-height: 1.1;
+  padding: 0.36rem 0.6rem;
+  border-radius: 0.45rem;
+  border: 1px solid #a8c9b7;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--teal);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn[aria-pressed='true'] {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+
+.btn.ghost {
+  background: transparent;
+}
+
+.size {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.size input[type='range'] {
+  width: 5rem;
+  accent-color: var(--teal);
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------------- field */
+
+.field-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 0;
+}
+
+#board {
+  /* Vertical field, left aligned, scaled to fill the viewport height: the board is only
+     as wide as the drawing needs and sits against the left edge. */
+  flex: 0 0 auto;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  min-height: 0;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  display: block;
+}
+
+#board text {
+  font-family: 'PT Sans', system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.hint {
+  position: absolute;
+  right: 0.9rem;
+  bottom: 0.85rem;
+  z-index: 2;
+  margin: 0;
+  padding: 0.15rem 0.45rem;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.72);
+  border-radius: 0.3rem;
+  pointer-events: none;
+}
+
+.hint:empty {
+  display: none;
+}
+
+/* --- boot notice -------------------------------------------------------- */
+
+/* Visible until playmaker.js boots; explains what is missing if it stays up. */
+.boot {
+  position: absolute;
+  inset: 0.5rem;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(238, 245, 241, 0.96);
+  border-radius: 0.6rem;
+  overflow: auto;
+}
+
+.boot[hidden] {
+  display: none;
+}
+
+.boot-card {
+  max-width: 32rem;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #33513f;
+}
+
+.boot-card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  color: var(--ink);
+}
+
+.boot-card p {
+  margin: 0.4rem 0;
+}
+
+.boot-note {
+  color: var(--muted);
+}
+
+.boot-detail:empty {
+  display: none;
+}
+
+.boot-detail {
+  margin-top: 0.6rem;
+  padding: 0.45rem 0.6rem;
+  background: #fff3cd;
+  border: 1px solid #f0d78a;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 0.78rem;
+  word-break: break-word;
+}
+
+/* --- field layers ------------------------------------------------------- */
+
+/* The pitch is plain white with a black outline: every colour on screen belongs to a
+   player, so the eye goes to them. */
+.pitch {
+  fill: #fff;
+  stroke: var(--ink);
+  stroke-width: 0.1px;
+}
+
+.clear-line {
+  stroke: var(--ink);
+  stroke-width: 0.09px;
+  stroke-dasharray: 0.22px 0.2px;
+  stroke-linecap: round;
+}
+
+.arc {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 0.07px;
+  stroke-opacity: 0.7;
+}
+
+/* The goal line between the posts is a normal-weight line like every other line. */
+.hoop {
+  stroke: var(--ink);
+  stroke-width: 0.1px;
+  stroke-linecap: round;
+}
+
+.hoop-post {
+  stroke: var(--ink);
+  stroke-width: 0.1px;
+  stroke-linecap: round;
+}
+
+.brick {
+  fill: var(--ink);
+  stroke: #fff;
+  stroke-width: 0.08px;
+}
+
+/* --- players ------------------------------------------------------------ */
+
+.entity,
+.disc-group {
+  cursor: grab;
+}
+
+.dragging .entity,
+.dragging .disc-group {
+  cursor: grabbing;
+}
+
+.entity .hit,
+.disc-group .disc-hit {
+  fill: #fff;
+  fill-opacity: 0;
+  pointer-events: all;
+}
+
+.entity .marker {
+  stroke-width: 0.12px;
+}
+
+.entity[data-team='D'] .marker {
+  stroke-dasharray: 0.28px 0.16px;
+}
+
+.entity[data-team='D'] .tag {
+  fill: var(--d-ink);
+}
+
+.entity[data-team='O'] .tag {
+  fill: var(--o-ink);
+}
+
+.tag {
+  font-size: 0.88px;
+  font-weight: 700;
+  fill: var(--o-ink);
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 0.14px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.halo {
+  fill: none;
+  stroke: #0284c7;
+  stroke-width: 0.12px;
+  stroke-dasharray: 0.28px 0.2px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.entity.is-selected .halo,
+.entity:focus-visible .halo,
+.disc-group.is-selected .halo {
+  opacity: 1;
+}
+
+.entity.is-selected .marker {
+  stroke-width: 0.22px;
+}
+
+.entity:focus-visible {
+  outline: none;
+}
+
+/* --- disc --------------------------------------------------------------- */
+
+.disc {
+  fill: #fff;
+  stroke: #0f172a;
+  stroke-width: 0.1px;
+}
+
+.disc-group.is-held .disc {
+  fill: #fefce8;
+}
+
+.disc-hub {
+  fill: #0f172a;
+  pointer-events: none;
+}
+
+.disc-group.is-selected .disc {
+  stroke: #0284c7;
+  stroke-width: 0.16px;
+}
+
+/* ------------------------------------------------------------------ status */
+
+.noscript {
+  padding: 1rem;
+  background: #fff3cd;
+}
+
+/* ------------------------------------------------------------------ mobile */
+
+@media (max-width: 560px) {
+  .toolbar {
+    top: 0.35rem;
+    right: 0.35rem;
+    gap: 0.25rem;
+    padding: 0.25rem;
+  }
+
+  .btn {
+    font-size: 0.76rem;
+    padding: 0.32rem 0.45rem;
+  }
+
+  .hint {
+    right: 0.5rem;
+    bottom: 0.5rem;
+  }
+}

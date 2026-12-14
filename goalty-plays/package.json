@@ -1,9 +1,9 @@
 {
   "name": "goalty-plays",
   "private": true,
-  "type": "module",
   "description": "Goaltimate Playmaker — a static set-play designer for GitHub Pages.",
   "scripts": {
-    "test": "node --test test/"
+    "test": "bash test/run.sh",
+    "start": "python3 -m http.server 8000"
   }
 }

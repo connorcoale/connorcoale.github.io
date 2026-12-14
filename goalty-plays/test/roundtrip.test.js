@@ -2,35 +2,39 @@
  * Milestone 0 acceptance test: a hand-written .glt file must round-trip through the
  * loader with no loss and no drift, and the loader must be hostile to bad input.
  *
- * Run with: node --test goalty-plays/test/
+ * Run with: ./test/run.sh, or open test/index.html in a browser (no server needed).
  */
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import assert from 'node:assert/strict';
-import test from 'node:test';
+(function (global) {
+  'use strict';
 
-import {
-  FORMAT,
-  GltError,
-  LIMITS,
-  VERSION,
-  createPlay,
-  normalize,
-  parse,
-  serialize,
-  validate,
-} from '../format.js';
-import { LAYOUT_IDS, clampToField, fieldRef, getLayout, isInsideField, zoneAt } from '../field.js';
+  const T = global.GoaltyTest;
+  const { assert, test } = T;
+  const { byteLength, readFixture } = T.env;
 
-const here = dirname(fileURLToPath(import.meta.url));
-const EXAMPLE = join(here, '..', 'examples', 'clear-side-pick-and-roll.glt');
-const exampleText = readFileSync(EXAMPLE, 'utf8');
+  const {
+    FORMAT,
+    GltError,
+    LIMITS,
+    VERSION,
+    createPlay,
+    normalize,
+    parse,
+    serialize,
+    validate,
+  } = global.Goalty.format;
+  const { LAYOUT_IDS, clampToField, fieldRef, getLayout, isInsideField, zoneAt } = global.Goalty.field;
+
+const exampleText = readFixture('examples/clear-side-pick-and-roll.glt');
+
+// The example lives on disk; a bare JS shell has no filesystem, so those tests skip
+// there instead of failing. node, deno, and the browser all run them.
+const NO_FS = 'needs a filesystem (run under node/deno, or open test/index.html)';
+const withExample = exampleText ? test : (name) => test.skip(name, NO_FS);
 
 /* ------------------------------------------------------------- the example */
 
-test('hand-written example loads cleanly', () => {
+withExample('hand-written example loads cleanly', () => {
   const { play, warnings } = parse(exampleText);
   assert.deepEqual(warnings, [], 'example should not need fixing');
   assert.equal(play.format, FORMAT);
@@ -45,7 +49,7 @@ test('hand-written example loads cleanly', () => {
   assert.equal(play.disc.states.at(-1)[1], 'o4');
 });
 
-test('example waypoints are sorted and inside the field', () => {
+withExample('example waypoints are sorted and inside the field', () => {
   const layout = getLayout('usa-4v4-rect');
   const { play } = parse(exampleText);
   for (const e of play.entities) {
@@ -59,7 +63,7 @@ test('example waypoints are sorted and inside the field', () => {
 
 /* ------------------------------------------------------------- round trips */
 
-test('example round-trips through serialize -> parse with zero loss', () => {
+withExample('example round-trips through serialize -> parse with zero loss', () => {
   const first = parse(exampleText).play;
   const once = serialize(first);
   const second = parse(once).play;
@@ -67,7 +71,7 @@ test('example round-trips through serialize -> parse with zero loss', () => {
   assert.equal(serialize(second), once, 'serialization must be deterministic');
 });
 
-test('serialization is idempotent and stable across repeated passes', () => {
+withExample('serialization is idempotent and stable across repeated passes', () => {
   let text = serialize(parse(exampleText).play);
   for (let i = 0; i < 5; i += 1) {
     const next = serialize(parse(text).play);
@@ -88,13 +92,13 @@ test('a freshly created play round-trips', () => {
   );
 });
 
-test('pretty output parses to the same play as compact output', () => {
+withExample('pretty output parses to the same play as compact output', () => {
   const play = parse(exampleText).play;
   assert.deepEqual(parse(serialize(play, { pretty: true })).play, play);
 });
 
-test('serialized files stay small', () => {
-  const bytes = Buffer.byteLength(serialize(parse(exampleText).play), 'utf8');
+withExample('serialized files stay small', () => {
+  const bytes = byteLength(serialize(parse(exampleText).play));
   assert.ok(bytes < 4096, `expected a compact file, got ${bytes} bytes`);
 });
 
@@ -200,7 +204,7 @@ test('entity and waypoint caps are enforced', () => {
   assert.ok(warnings.some((w) => w.includes('limit')));
 });
 
-test('unknown top-level keys are dropped with a warning', () => {
+withExample('unknown top-level keys are dropped with a warning', () => {
   const { play, warnings } = normalize({
     ...parse(exampleText).play,
     futureFeature: { nope: true },
@@ -249,7 +253,7 @@ test('rejects documents that are not plays', () => {
   }
 });
 
-test('validate() reports instead of throwing', () => {
+withExample('validate() reports instead of throwing', () => {
   const bad = validate({ format: 'nope' });
   assert.equal(bad.ok, false);
   assert.equal(bad.play, null);
@@ -276,16 +280,43 @@ test('rect layout geometry matches the rules doc', () => {
   assert.ok(Math.abs(l.brick[0] - (34 - 4 / 3)) < 1e-9 && l.brick[1] === 13);
   assert.deepEqual(l.reverseBrick, [40, 13]);
 
-  // key arc: through both posts and the front brick
-  const k = l.keyArc;
-  for (const [x, y] of [l.hoopPosts[0], l.hoopPosts[1], l.brick]) {
-    assert.ok(Math.abs(Math.hypot(x - k.cx, y - k.cy) - k.r) < 1e-9);
+  // goal area and key area are 22 ft wide on the goal line: 2 ft past each hoop end,
+  // so their base points sit just outside the 18 ft hoop.
+  for (const area of [l.goalArea, l.keyArea]) {
+    assert.ok(Math.abs(area.width - 22 / 3) < 1e-9, 'area should be 22 ft wide');
+    const [a, b] = area.posts;
+    assert.equal(a[0], l.goalLineX);
+    assert.equal(b[0], l.goalLineX);
+    assert.ok(Math.abs(Math.abs(b[1] - a[1]) - 22 / 3) < 1e-9);
+    assert.equal((a[1] + b[1]) / 2, l.width / 2, 'areas are centred on the goal line');
+    // 2 ft past each end of the hoop, i.e. wider than the hoop on both sides
+    assert.equal(a[1], l.hoopPosts[0][1] - 2 / 3);
+    assert.equal(b[1], l.hoopPosts[1][1] + 2 / 3);
   }
-  // goal arc: through both posts and the reverse brick
-  const g = l.goalArc;
-  for (const [x, y] of [l.hoopPosts[0], l.hoopPosts[1], l.reverseBrick]) {
-    assert.ok(Math.abs(Math.hypot(x - g.cx, y - g.cy) - g.r) < 1e-9);
+  assert.equal(l.goalArea.depth, 6);
+  assert.equal(l.keyArea.depth, 4 / 3);
+  assert.deepEqual(l.goalArea.apex, l.reverseBrick);
+  assert.deepEqual(l.keyArea.apex, l.brick);
+  // the reverse brick is the goal area's back point, 6 yd from the back line
+  assert.equal(l.reverseBrick[0], l.length - 6);
+
+  // Each area's boundary is the half-ellipse standing on its two base points: the
+  // semi-axis along x is the depth, the one across is half the width. That is what puts
+  // the apex exactly on the brick while keeping the area 22 ft wide on the goal line.
+  for (const [area, arc] of [
+    [l.keyArea, l.keyArc],
+    [l.goalArea, l.goalArc],
+  ]) {
+    const [from, to] = area.posts;
+    assert.equal(arc.rx, area.depth, 'semi-axis along the field is the area depth');
+    assert.equal(arc.ry, area.width / 2, 'semi-axis across the field is half the width');
+    assert.ok(Math.abs((from[1] + to[1]) / 2 - area.apex[1]) < 1e-9);
+    // the far point of the ellipse is the apex, so the apex lands on the brick
+    const out = arc.sweep === 1 ? 1 : -1;
+    assert.ok(Math.abs(from[0] + out * arc.rx - area.apex[0]) < 1e-9);
   }
+  assert.deepEqual(l.goalArea.apex, [40, 13]);
+  assert.ok(l.goalArc.sweep === 1 && l.keyArc.sweep === 0, 'goal bulges back, key bulges forward');
 });
 
 test('all advertised layouts derive without errors', () => {
@@ -303,12 +334,10 @@ test('clampToField keeps points on the rect surface', () => {
   assert.deepEqual(clampToField(l, [999, -999], 1), [45, 1]);
 });
 
-test('clampToField keeps points inside the circle', () => {
-  const l = getLayout('traditional-circle');
-  const p = clampToField(l, [100, 100], 1);
-  assert.ok(isInsideField(l, p, 1));
-  const q = clampToField(l, [22.5, 22.5], 1);
-  assert.deepEqual(q, [22.5, 22.5]);
+test('4v4 rectangle is the only layout on offer', () => {
+  assert.deepEqual(LAYOUT_IDS, ['usa-4v4-rect']);
+  assert.equal(getLayout().id, 'usa-4v4-rect');
+  assert.throws(() => getLayout('traditional-circle'), /unknown field layout/);
 });
 
 test('zoneAt classifies the rect zones', () => {
@@ -317,3 +346,4 @@ test('zoneAt classifies the rect zones', () => {
   assert.equal(zoneAt(l, [20, 13]), 'central-zone');
   assert.equal(zoneAt(l, [40, 13]), 'goal-box');
 });
+})(globalThis);

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Goaltimate Playmaker — draw goaltimate set plays</title>
+    <meta
+      name="description"
+      content="A free, no-signup Goaltimate set-play designer. Drag players and the disc on a to-scale field, then share the play as a link or a file."
+    />
+    <meta name="color-scheme" content="light" />
+    <link rel="stylesheet" href="playmaker.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- No title bar, no footer: the field is the page. Controls float over empty
+           space so nothing eats into the board's zoom.
+           The rosters are fixed at four per side, so there is nothing to add or delete —
+           only the view controls live here. -->
+      <div class="toolbar" role="group" aria-label="View options">
+        <label class="size">
+          <span class="sr">Player size</span>
+          <input
+            id="sizeRange"
+            type="range"
+            min="0.6"
+            max="2"
+            step="0.1"
+            value="0.7"
+            aria-label="Player size"
+          />
+        </label>
+        <button id="resetBtn" type="button" class="btn ghost">Reset</button>
+      </div>
+
+      <main class="field-wrap">
+        <svg
+          id="board"
+          xmlns="http://www.w3.org/2000/svg"
+          role="application"
+          aria-label="Goaltimate field"
+          preserveAspectRatio="xMinYMid meet"
+        >
+          <g id="scene">
+            <g id="fieldLayer" aria-hidden="true"></g>
+            <g id="entityLayer"></g>
+            <g id="discLayer"></g>
+          </g>
+        </svg>
+        <p class="hint" id="coordChip" aria-hidden="true"></p>
+
+        <!--
+          Visible until playmaker.js boots. If it stays visible, a script did not load or
+          threw; the detail line says which one.
+        -->
+        <div id="boot" class="boot">
+          <div class="boot-card">
+            <h2 class="boot-title">This page could not start</h2>
+            <p>
+              One of the script files next to this page didn't load or failed to run. Keep
+              <code>index.html</code> in the same folder as <code>field.js</code>,
+              <code>format.js</code>, <code>scene.js</code> and <code>playmaker.js</code> —
+              moving the HTML on its own is not enough.
+            </p>
+            <p class="boot-note">Opening this file straight from disk is fine; no server is needed.</p>
+            <p class="boot-detail" id="bootDetail" role="alert"></p>
+          </div>
+        </div>
+      </main>
+
+      <p class="sr" id="statusLine" aria-live="polite">Drag a player to move them.</p>
+
+      <noscript>
+        <p class="noscript">This playmaker needs JavaScript.</p>
+      </noscript>
+    </div>
+
+    <!-- Classic script: registers a load-error listener before anything else runs, so a
+         missing playmaker.js explains itself instead of leaving a blank field. -->
+    <script>
+      (function () {
+        var boot = document.getElementById('boot');
+        var detail = document.getElementById('bootDetail');
+        if (!boot) return;
+
+        function show(msg) {
+          boot.hidden = false;
+          if (detail) detail.textContent = msg || '';
+        }
+
+        window.addEventListener(
+          'error',
+          function (e) {
+            var el = e.target;
+            if (el && el.tagName === 'SCRIPT') show('Could not load ' + (el.getAttribute('src') || 'a script') + '.');
+            else if (e.message) show(e.message);
+          },
+          true,
+        );
+      })();
+    </script>
+
+    <!-- Classic scripts in dependency order: geometry -> format -> markup -> behaviour.
+         No ES modules, which is what lets the page run from file:// with no server. -->
+    <script defer src="field.js"></script>
+    <script defer src="format.js"></script>
+    <script defer src="scene.js"></script>
+    <script defer src="playmaker.js"></script>
+  </body>
+</html>
