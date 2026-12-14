@@ -12,6 +12,9 @@
   --d: #b91c1c;
   --d-ink: #7f1d1d;
   --line: #94a3b8;
+  /* Custom timeline cursors: a literal <-> for stretching, a crop mark for Option-drag. */
+  --cursor-stretch: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyOCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI4IDI0Ij48dGV4dCB4PSIxNCIgeT0iMTciIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJNZW5sbyxDb25zb2xhcyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMTMiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiMwZjE3MmEiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSIzIiBwYWludC1vcmRlcj0ic3Ryb2tlIj4mbHQ7LSZndDs8L3RleHQ+PC9zdmc+") 14 12, ew-resize;
+  --cursor-crop: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48ZyBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0ic3F1YXJlIj48cGF0aCBkPSJNNyAzdjE0aDE0TTMgN2gxNHYxNCIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQiLz48cGF0aCBkPSJNNyAzdjE0aDE0TTMgN2gxNHYxNCIgc3Ryb2tlPSIjMGYxNzJhIiBzdHJva2Utd2lkdGg9IjEuOCIvPjwvZz48L3N2Zz4=") 12 12, crosshair;
 }
 
 *,
@@ -295,9 +298,6 @@ body {
   min-width: 13.2rem;
 }
 
-#zoomSwitch {
-  min-width: 11.7rem;
-}
 
 .dot {
   width: 0.4rem;
@@ -368,6 +368,26 @@ body {
 .rail-scale-end {
   grid-column: 3;
   justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.16rem;
+}
+
+.rail-end-input {
+  width: 3.6rem;
+  padding: 0.08rem 0.24rem;
+  border: 1px solid #a8c9b7;
+  border-radius: 0.3rem;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rail-end-input:focus-visible {
+  outline: 2px solid #0f172a;
+  outline-offset: 2px;
 }
 
 .rail-body {
@@ -437,7 +457,7 @@ body {
   border-radius: 0.18rem;
   background: var(--o);
   opacity: 0.6;
-  cursor: pointer;
+  cursor: grab;
   -webkit-tap-highlight-color: transparent;
   transition: opacity 90ms ease-out;
 }
@@ -460,12 +480,37 @@ body {
   outline-offset: 1px;
 }
 
+/* A player bar is the same gesture edit as a throw: drag the body to move it in time, or
+   grab an end to stretch/condense the same path. Option turns any grab into a crop (the
+   start stays put and only the end moves). */
+.bar[data-cursor='stretch'] {
+  cursor: var(--cursor-stretch);
+}
+
+.bar[data-cursor='crop'] {
+  cursor: var(--cursor-crop);
+}
+
+body[data-drag-cursor='move'],
+body[data-drag-cursor='move'] * {
+  cursor: grabbing !important;
+}
+
+body[data-drag-cursor='stretch'],
+body[data-drag-cursor='stretch'] * {
+  cursor: var(--cursor-stretch) !important;
+}
+
+body[data-drag-cursor='crop'],
+body[data-drag-cursor='crop'] * {
+  cursor: var(--cursor-crop) !important;
+}
+
 /* A throw is the disc's own animation, and it is black because it is not a body: the box is
    a flight, and its ends are the release and the catch. Grab an end to stretch it. */
 .bar.is-throw {
   background: #0f172a;
   opacity: 0.92;
-  cursor: ew-resize;
 }
 
 .bar.is-throw:hover,
@@ -536,13 +581,6 @@ body {
   pointer-events: none;
 }
 
-/* The orbit picker only has a job while building (that is when a pair is recorded), so it
-   fades out of the way otherwise instead of pretending to do something — in placing mode the
-   right-click menu asks the same question, once. */
-.toolbar .orbit[data-idle='true'] {
-  opacity: 0.5;
-}
-
 /* The path being drawn: dashed, untinted, thinner than a field line's worth of ink so the
    preview never competes with the players it runs between. */
 .preview-path {
@@ -579,9 +617,9 @@ body {
   opacity: 0.9;
 }
 
-/* Defender-orbit picker. The label names the group; each option is a button in its own
-   right — bordered, on white, with a gap — so the three read as three things to press
-   rather than as one segmented field. The live one is filled dark. */
+/* Orbit and zoom pickers share this style: the label names the group; each option is a
+   button in its own right — bordered, on white, with a gap — so the choices read as things
+   to press rather than as one segmented field. The live one is filled dark. */
 .orbit {
   display: flex;
   align-items: center;
@@ -612,13 +650,13 @@ body {
   background: #eefaf4;
 }
 
-.toolbar .orbit .btn[aria-pressed='true'] {
+.orbit .btn[aria-pressed='true'] {
   background: #4a5568;
   border-color: #384152;
   color: #f8fafc;
 }
 
-.toolbar .orbit .btn[aria-pressed='true']:hover:not(:disabled) {
+.orbit .btn[aria-pressed='true']:hover:not(:disabled) {
   background: #3c465a;
   border-color: #384152;
 }
@@ -681,6 +719,14 @@ body {
   box-shadow: inset 0 0 0 2px #17948d;
 }
 
+.menu-danger {
+  color: #b91c1c;
+}
+
+.menu-danger:hover {
+  background: #fef2f2;
+}
+
 .menu-arrow {
   font-size: 0.78em;
   color: #17948d;
@@ -731,7 +777,7 @@ body {
   right: 0.5rem;
   bottom: 0.5rem;
   z-index: 3;
-  width: 13rem;
+  width: 22rem;
   display: grid;
   gap: 0.4rem;
   padding: 0.42rem 0.46rem 0.5rem;
@@ -745,6 +791,20 @@ body {
 
 .dock .switch {
   width: 100%;
+}
+
+.dock-snap {
+  display: grid;
+  gap: 0.16rem;
+  padding-top: 0.34rem;
+  border-top: 1px solid rgba(168, 201, 183, 0.55);
+}
+
+/* Pickers sit at their own width: the pale envelope hugs its label and buttons instead of
+   stretching across the dock. */
+.dock .orbit {
+  justify-self: start;
+  max-width: 100%;
 }
 
 .dock-size {
@@ -782,13 +842,6 @@ body {
   cursor: pointer;
 }
 
-.dock-note {
-  margin: 0.1rem 0 0;
-  font-size: 0.72rem;
-  line-height: 1.25;
-  color: #55705f;
-}
-
 /* ------------------------------------------------------------------- field */
 
 .field-wrap {
@@ -815,8 +868,8 @@ body {
   display: block;
 }
 
-/* Zoom on goal: the board takes the whole viewport and the viewBox crops it, so the
-   pitch ends up exactly half the window wide with its goal edge on the bottom. */
+/* Zoomed to one end (goal or clear): the board takes the whole viewport and the viewBox
+   crops it, so the pitch ends up exactly half the window wide with that end edge pinned. */
 #board.is-zoomed {
   width: 100%;
   height: 100%;
@@ -1077,7 +1130,7 @@ body {
   }
 
   .dock {
-    width: 11.8rem;
+    width: 16rem;
     right: 0.3rem;
     bottom: 0.4rem;
     gap: 0.3rem;
@@ -1090,17 +1143,10 @@ body {
     font-size: 0.8rem;
   }
 
-  .dock-note {
-    font-size: 0.68rem;
-  }
-
   #modeSwitch {
     min-width: 11.4rem;
   }
 
-  #zoomSwitch {
-    min-width: 10.2rem;
-  }
 
   .hint {
     right: 0.5rem;

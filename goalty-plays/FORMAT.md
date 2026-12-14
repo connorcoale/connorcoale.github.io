@@ -122,8 +122,8 @@ that key until the next stamped key (or its last key), so it is written once per
 ## How markers are drawn and grabbed
 
 `MARKER` holds the only sizes: a player marker is a **1 yd** radius circle and the disc
-is `(0.64 * 2) / 3` ≈ **0.43 yd** — both multiplied by the view-only size slider
-(0.6–2×, default 0.7). Nothing else is hard-coded.
+is **0.5 m** across (radius `0.5 / 2 / 0.9144` ≈ **0.273 yd**) — both multiplied by the
+view-only size slider (0.3–1×, 0.05 step, default 0.7). Nothing else is hard-coded.
 
 The **grab area is the drawn shape**, not an inflated blob: the invisible `<circle
 class="hit">` / `class="disc-hit">` elements use exactly the drawn radius, and
@@ -212,9 +212,12 @@ There is no `throw` object in the file, and adding one would be a second source 
   the second. A `null` between them is the release, and the throw starts there, not when the
   thrower picked the disc up. A disc put down and picked up again by the same player is not a
   throw.
-- `disc.flight` is the airborne path. The editor writes it from the two players' drawn
-  positions at the release and the catch; a file may carry any path it likes and the loader
-  will keep it.
+- `disc.flight` is the airborne path. The editor writes it from the disc's position at
+  release (on the thrower's rim, in their facing direction) to the closest tangent point on
+  the receiver's rim to where the playmaker dropped the disc (or, if dropped on the centre,
+  back toward the thrower), and sets the receiver's `facing` to that contact side. A new throw's
+  default duration is the release-to-catch distance at 12 m/s (1 yd = 0.9144 m), snapped to
+  0.05 s. A file may carry any path it likes and the loader will keep it.
 - So the editor's only write for a throw is `[[t0, null], [t1, to]]` into `disc.states`
   (keeping an existing state at `t0` when it already names the thrower, so a throw from
   frame 0 still opens with an owner). Everything the picture shows about that throw — the

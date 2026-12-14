@@ -30,6 +30,8 @@
     entityMarkup,
     fieldMarkup,
     goalViewBox,
+    clearViewBox,
+    midViewBox,
     sceneTransform,
     viewBoxFor,
   } = G.scene;
@@ -54,11 +56,11 @@ const sizeRange = document.getElementById('sizeRange');
 const sizeValue = document.getElementById('sizeValue');
 const viewDock = document.getElementById('viewDock');
 
-/** Slider bounds for player size, and the default: one notch up from the smallest. */
-const SCALE_MIN = 0.6;
-const SCALE_MAX = 2;
-const SCALE_STEP = 0.1;
-const SCALE_DEFAULT = SCALE_MIN + SCALE_STEP;
+/** Slider bounds for player size, and the default. */
+const SCALE_MIN = 0.3;
+const SCALE_MAX = 1;
+const SCALE_STEP = 0.05;
+const SCALE_DEFAULT = 0.7;
 const modeSwitch = document.getElementById('modeSwitch');
 const zoomSwitch = document.getElementById('zoomSwitch');
 const modeSegs = Array.from(modeSwitch.querySelectorAll('[data-mode]'));
@@ -69,13 +71,21 @@ const timeLabel = document.getElementById('timeLabel');
 const resetBtn = document.getElementById('resetBtn');
 const railRows = document.getElementById('railRows');
 const railHead = document.getElementById('railHead');
-const railEnd = document.getElementById('railEnd');
+const durationInput = document.getElementById('durationInput');
 const orbitGroup = document.getElementById('orbitGroup');
 const orbitButtons = Array.from(orbitGroup.querySelectorAll('[data-orbit]'));
 const defMenu = document.getElementById('defMenu');
 const defMenuTitle = document.getElementById('defMenuTitle');
 const orbitItem = document.getElementById('orbitItem');
 const orbitSubmenu = document.getElementById('orbitSubmenu');
+const barMenu = document.getElementById('barMenu');
+const barMenuTitle = document.getElementById('barMenuTitle');
+const barDelete = document.getElementById('barDelete');
+const resetMenu = document.getElementById('resetMenu');
+const resetYes = document.getElementById('resetYes');
+const resetNo = document.getElementById('resetNo');
+const snapSwitch = document.getElementById('snapSwitch');
+const snapSegs = Array.from(snapSwitch.querySelectorAll('[data-snap]'));
 
 /**
  * What a defended attacker is held *between*. `disc` keeps the defender in the passing
@@ -101,13 +111,18 @@ const state = {
   /** Player marker scale, a view-only control (never serialized). */
   scale: SCALE_DEFAULT,
   /**
-   * Zoom the pitch to half the viewport width, goal edge pinned to the bottom. View-only.
-   * On by default: a set is designed around the goal, so the goal is what you want filling
-   * the screen when the file opens. A narrow window simply shows everything it can.
+   * Which end the pitch is zoomed to, or 'full' for the whole field. View-only.
+   * `goal` pins the goal edge to the bottom and crops the clear end; `clear` does the
+   * mirror image, pinning the clearing edge to the top and cropping the goal end; `mid`
+   * centers the same crop on the halfway line. Goal is on by default: a set is designed
+   * around the goal, so that is what you want filling the screen when the file opens.
+   * A narrow window simply shows everything it can.
    */
-  zoomGoal: true,
+  zoom: 'goal',
   /** Which point a defender is orbited around, for the Option-drag gesture. Not serialized. */
   orbit: ORBIT_TARGETS[0],
+  /** Where the playhead lands after a recorded move: 'start' (t0) or 'end' (t1). View-only. */
+  snapTo: 'start',
   /** Where the playhead is, in seconds. The field always shows this instant, not t = 0. */
   time: 0,
   /** True while the playhead is running. */
@@ -124,14 +139,25 @@ const state = {
 const RECORD_MIN = 0.4;
 const RECORD_MAX = 3;
 
-/** A throw starts this long, and stretches from here. The box in the timeline is the choice. */
-const THROW_LEN = 0.8;
+/** Default throw speed, and the yard/metre bridge the geometry is stored in. */
+const THROW_SPEED_MPS = 12;
+const METERS_PER_YARD = 0.9144;
+/** A caught disc meets the receiver's rim this far from their centre (default view). */
+const RIM_REACH = MARKER.radius * SCALE_DEFAULT + MARKER.disc;
 const THROW_MIN = 0.2; // seconds; shorter than a blink and the flight is not a flight
 const THROW_STEP = 0.05; // seconds per notch of a stretch drag
 const STATE_GAP = 0.05; // seconds of air an edge keeps from a neighbouring disc state
+/** Seconds of air a moved player gesture keeps from the neighbouring gesture on its track. */
+const KEY_GAP = 0.05;
+/** Smallest span a player gesture can be condensed to, before its own keys demand more. */
+const SPAN_MIN = 0.1;
 
 /** Half of the timeline bar that counts as an edge when you go to stretch it. */
 const BAR_EDGE_PX = 8;
+
+/** The editor's bounds for a play's duration, in seconds. */
+const DURATION_MIN = 0.5;
+const DURATION_MAX = LIMITS.durationMax;
 
 /** @type {{id: string, dx: number, dy: number, moved: boolean, from: number[]} | null} */
 let drag = null;
@@ -170,11 +196,26 @@ function renderAll() {
 
 function renderField() {
   const l = layout();
-  board.classList.toggle('is-zoomed', state.zoomGoal);
-  const vb = state.zoomGoal
-    ? goalViewBox(l, board.clientWidth, board.clientHeight)
-    : viewBoxFor(l, ROTATE);
-  board.setAttribute('preserveAspectRatio', state.zoomGoal ? 'xMinYMax meet' : 'xMinYMid meet');
+  const zoomed = state.zoom !== 'full';
+  board.classList.toggle('is-zoomed', zoomed);
+  const vb =
+    state.zoom === 'goal'
+      ? goalViewBox(l, board.clientWidth, board.clientHeight)
+      : state.zoom === 'clear'
+        ? clearViewBox(l, board.clientWidth, board.clientHeight)
+        : state.zoom === 'mid'
+          ? midViewBox(l, board.clientWidth, board.clientHeight)
+          : viewBoxFor(l, ROTATE);
+  board.setAttribute(
+    'preserveAspectRatio',
+    state.zoom === 'goal'
+      ? 'xMinYMax meet'
+      : state.zoom === 'clear'
+        ? 'xMinYMin meet'
+        : state.zoom === 'mid'
+          ? 'xMidYMid meet'
+          : 'xMinYMid meet',
+  );
   board.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
   pxPerYard = (board.clientWidth || board.getBoundingClientRect().width) / vb.width || 1;
   board.setAttribute('aria-label', `Goaltimate field, ${l.name}, ${r2(l.length)} by ${r2(l.width)} yards`);
@@ -297,7 +338,7 @@ function syncControls() {
   sizeRange.value = String(state.scale);
   // The slider's own number, in the slider's own units: "1.4x" answers "how big is that?"
   // without the reader having to drag it to the end and infer the range.
-  sizeValue.textContent = `${state.scale.toFixed(1)}\u00d7`;
+  sizeValue.textContent = `${state.scale.toFixed(2)}\u00d7`;
   scrub.max = String(state.play.duration);
   scrub.value = String(state.time);
   timeLabel.textContent = `${state.time.toFixed(1)} / ${state.play.duration.toFixed(1)} s`;
@@ -310,11 +351,18 @@ function syncControls() {
   // Two-position switches: both halves stay on screen and the pressed one is the state, so
   // nothing has to be decoded from a word that names the opposite of what is showing.
   for (const seg of zoomSegs) {
-    const on = (seg.dataset.zoom === 'goal') === state.zoomGoal;
-    seg.setAttribute('aria-pressed', String(on));
-    seg.title = seg.dataset.zoom === 'goal'
-      ? 'Zoom on the goal area'
-      : 'Show the whole field';
+    seg.setAttribute('aria-pressed', String(seg.dataset.zoom === state.zoom));
+    seg.title =
+      seg.dataset.zoom === 'goal'
+        ? 'Zoom on the goal area'
+        : seg.dataset.zoom === 'clear'
+          ? 'Zoom on the clear zone'
+          : seg.dataset.zoom === 'mid'
+            ? 'Zoom on the middle of the field'
+            : 'Show the whole field';
+  }
+  for (const seg of snapSegs) {
+    seg.setAttribute('aria-pressed', String(seg.dataset.snap === state.snapTo));
   }
   for (const btn of orbitButtons) {
     btn.setAttribute('aria-pressed', String(btn.dataset.orbit === state.orbit));
@@ -330,8 +378,8 @@ function syncControls() {
       : 'Choose where everyone starts';
   }
   board.classList.toggle('is-building', building);
-  orbitGroup.dataset.idle = String(!building);
   closeDefMenu();
+  closeBarMenu();
   renderRail();
 }
 
@@ -439,10 +487,10 @@ function barFor(spec, scale) {
     if (isThrow) {
       bar.dataset.throw = String(spec.index);
       const say = `Throw ${label(spec.from)} to ${label(spec.to)}`;
-      bar.title = `${say} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag the ends to stretch it`;
+      bar.title = `${say} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag the ends to stretch it, hold Option to crop`;
       bar.setAttribute('aria-label', `${say}, from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`);
     } else {
-      bar.title = `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — click to jump here`;
+      bar.title = `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag to move, drag an end to stretch, hold Option to crop, click to jump here`;
       bar.setAttribute(
         'aria-label',
         `${meta.name}, animation from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
@@ -467,9 +515,9 @@ function renderRail() {
   // A recording that runs past the end of the play extends the play; the scale grows with it
   // so the bar you are drawing stays on screen instead of pinning to the right edge.
   const live = drag && drag.record ? recordSpan(drag.record) : null;
-  const scale = Math.max(0.1, state.play.duration, live ? live.t1 : 0);
+  const scale = Math.max(DURATION_MIN, state.play.duration, live ? live.t1 : 0);
   railScale = scale;
-  railEnd.textContent = `${scale.toFixed(1)} s`;
+  if (document.activeElement !== durationInput) durationInput.value = scale.toFixed(1);
 
   const bars = [];
   for (const g of groups) for (const run of g.runs) bars.push({ g, run });
@@ -541,6 +589,7 @@ function renderRail() {
     // so the pixel width of a second only exists after layout.
     railRows.style.setProperty('--sec', `${lane.offsetWidth / scale}px`);
   }
+  if (hoverBar && !hoverBar.isConnected) hoverBar = null;
 }
 
 /**
@@ -790,12 +839,104 @@ orbitSubmenu.addEventListener('click', (evt) => {
 
 // Anywhere else: the menu was a question, and the answer was no.
 document.addEventListener('pointerdown', (evt) => {
-  if (defMenu.hidden) return;
-  if (defMenu.contains(evt.target)) return;
-  closeDefMenu();
+  if (!defMenu.hidden && !defMenu.contains(evt.target)) closeDefMenu();
+  if (!barMenu.hidden && !barMenu.contains(evt.target)) closeBarMenu();
+  if (!resetMenu.hidden && !resetMenu.contains(evt.target) && !resetBtn.contains(evt.target)) {
+    closeResetMenu();
+  }
 });
 
-window.addEventListener('resize', closeDefMenu);
+window.addEventListener('resize', () => {
+  closeDefMenu();
+  closeBarMenu();
+  closeResetMenu();
+});
+
+/** Right-click menu for one timeline animation: the only edit is removing it. */
+let barMenuTarget = null;
+
+function placeBarMenu(clientX, clientY) {
+  barMenu.hidden = false;
+  const box = barMenu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.min(Math.max(pad, clientX), Math.max(pad, window.innerWidth - box.width - pad));
+  const top = Math.min(Math.max(pad, clientY), Math.max(pad, window.innerHeight - box.height - pad));
+  barMenu.style.left = `${Math.round(left)}px`;
+  barMenu.style.top = `${Math.round(top)}px`;
+}
+
+function openBarMenu(bar, clientX, clientY) {
+  closeDefMenu();
+  const group = Number(bar.dataset.group);
+  const isThrow = bar.classList.contains('is-throw');
+  barMenuTarget = { group, throw: isThrow };
+  barMenuTitle.textContent = isThrow ? 'Throw' : 'Animation';
+  placeBarMenu(clientX, clientY);
+}
+
+function closeBarMenu() {
+  if (barMenu.hidden) return;
+  barMenu.hidden = true;
+  barMenuTarget = null;
+}
+
+/** Drop every key of one drawn gesture from every object it moved. */
+function deleteGroup(play, group) {
+  const names = new Set();
+  for (const e of play.entities) {
+    let owner = 0;
+    const kept = [];
+    for (const k of e.waypoints) {
+      if (k.length > 3 && k[3]) owner = k[3];
+      if (owner === group) {
+        names.add(label(e.id));
+        continue;
+      }
+      kept.push(k);
+    }
+    e.waypoints = kept;
+  }
+  return [...names].join(' + ');
+}
+
+/** Drop a throw's release/catch states and its flight keys, leaving the disc in hand at 0. */
+function deleteThrow(play, index) {
+  const th = G.format.throwsIn(play)[index];
+  if (!th) return null;
+  const disc = play.disc;
+  const limits = throwLimits(th.t0, th.t1, th.from, th.to);
+  const drop = new Set([limits.i0, limits.i1].filter((i) => i >= 0));
+  disc.states = disc.states.filter((s, i) => !drop.has(i));
+  if (th.t0 <= 1e-9 && !disc.states.some(([t]) => t <= 1e-9)) {
+    disc.states.unshift([0, th.from]);
+  }
+  disc.flight = disc.flight.filter(([t]) => t < th.t0 - 1e-9 || t > th.t1 + 1e-9);
+  return `Throw ${label(th.from)} → ${label(th.to)}`;
+}
+
+function deleteBarTarget() {
+  if (!barMenuTarget) return;
+  const target = barMenuTarget;
+  closeBarMenu();
+  let name = null;
+  if (target.throw) {
+    name = deleteThrow(state.play, -target.group - 1);
+  } else {
+    name = deleteGroup(state.play, target.group);
+  }
+  if (!name) return;
+  flash(`Deleted ${name}`);
+  renderAll();
+}
+
+barDelete.addEventListener('click', deleteBarTarget);
+
+railRows.addEventListener('contextmenu', (evt) => {
+  const bar = evt.target.closest('.bar:not(.is-provisional)');
+  if (!bar) return;
+  evt.preventDefault();
+  openBarMenu(bar, evt.clientX, evt.clientY);
+});
 
 /** Move the playhead: the field redraws at that instant. */
 function setTime(t) {
@@ -1156,12 +1297,12 @@ function flushMoves() {
 function renderProvisional() {
   const live = drag && drag.record ? recordSpan(drag.record) : null;
   if (!live) return;
-  const scale = Math.max(0.1, state.play.duration, live.t1);
+  const scale = Math.max(DURATION_MIN, state.play.duration, live.t1);
   if (Math.abs(scale - railScale) > 1e-9) {
     renderRail();
     return;
   }
-  railEnd.textContent = `${scale.toFixed(1)} s`;
+  if (document.activeElement !== durationInput) durationInput.value = scale.toFixed(1);
   for (const id of [drag.id].concat(drag.pair ? [drag.pair.id] : [])) {
     const row = railRows.querySelector(`.track-row[data-id="${cssId(id)}"]`);
     if (!row) continue;
@@ -1389,13 +1530,15 @@ function commitRecord(finished) {
     renderRail();
     return;
   }
-  if (t1 > state.play.duration) state.play.duration = Math.ceil(t1 * 10) / 10;
+  if (t1 > state.play.duration) {
+    state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
+  }
   const names = tracks.map((t) => label(t.id)).join(' + ');
   flash(
     `Recorded ${names} from ${t0.toFixed(1)}–${t1.toFixed(1)} s` +
       (replaced ? `, replacing ${replaced} keyframe${replaced === 1 ? '' : 's'}` : ''),
   );
-  setTime(t0);
+  setTime(state.snapTo === 'end' ? t1 : t0);
 }
 
 function endDrag(evt) {
@@ -1548,17 +1691,65 @@ function placeDiscStart(pos) {
  * are written out — the thrower's drawn position at the release, the receiver's at the catch
  * — because a lead pass is to where the receiver *will be*, not to where they are now.
  */
-function commitThrow(from, to, t0) {
-  let t1 = r2(t0 + THROW_LEN);
+/** How long a throw takes at the default speed, from the drawn release to the receiver. */
+function defaultThrowDuration(from, to, t0) {
+  const speed = THROW_SPEED_MPS / METERS_PER_YARD; // yards per second
+  const at = (t, id) => poseAt(state.play, t).entities.find((e) => e.id === id);
+  const a = at(t0, from) || byId(from);
+  if (!a) return THROW_MIN;
+  let t1 = t0 + THROW_MIN;
+  for (let i = 0; i < 4; i++) {
+    const b = at(t1, to) || byId(to);
+    if (!b) break;
+    const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    t1 = t0 + Math.max(THROW_MIN, dist / speed);
+  }
+  const span = Math.round((t1 - t0) * (1 / THROW_STEP)) * THROW_STEP;
+  return Math.max(THROW_MIN, span);
+}
+
+/** Degrees from `anchor` to `target`, the facing that puts a held disc closest to `target`. */
+function facingToward(anchor, target) {
+  const dx = target[0] - anchor[0];
+  const dy = target[1] - anchor[1];
+  if (Math.hypot(dx, dy) < 1e-6) return null;
+  const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+  return Math.round(deg * 10) / 10;
+}
+
+/** The point on a receiver's rim closest to the release point — where the catch is drawn. */
+function rimPoint(center, toward) {
+  const dx = toward[0] - center[0];
+  const dy = toward[1] - center[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return [r2(center[0]), r2(center[1])];
+  return [
+    r2(center[0] + (dx / len) * RIM_REACH),
+    r2(center[1] + (dy / len) * RIM_REACH),
+  ];
+}
+
+function commitThrow(from, to, t0, drop) {
+  let t1 = r2(t0 + defaultThrowDuration(from, to, t0));
   if (t1 > state.play.duration) {
-    state.play.duration = Math.min(LIMITS.durationMax, Math.ceil(t1 * 10) / 10);
+    state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
     t1 = r2(Math.min(t1, state.play.duration));
     if (t1 <= t0) {
       flash('No room left in the play for a throw');
       return;
     }
   }
-  const ends = throwEnds(from, to, t0, t1);
+  const ends = throwEnds(from, to, t0, t1, drop);
+  const rec = byId(to);
+  if (rec) {
+    const catchPos = poseAt(state.play, t1).entities.find((e) => e.id === to);
+    if (catchPos) {
+      // Face the receiver at the plane of contact, so the held disc after the catch sits
+      // exactly where the flight ended, tangent to the marker.
+      const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
+      if (f !== null) rec.facing = f;
+    }
+  }
   const disc = state.play.disc;
   // The release is a state that names nobody: that is what makes the disc airborne for the
   // box instead of sitting in the thrower's hands until the catch. Anything already owned
@@ -1587,16 +1778,35 @@ function commitThrow(from, to, t0) {
   renderRail();
 }
 
-/** The two ends of a throw, read off the drawings rather than guessed. */
-function throwEnds(from, to, t0, t1) {
+/**
+ * The two ends of a throw, read off the drawings rather than guessed.
+ *
+ * The flight leaves from the disc in the thrower's hand at release. It arrives at the
+ * closest point on the receiver's rim to where the playmaker dropped the disc (`toward`),
+ * so the disc and the receiver end up tangent — not overlapping. Without a drop spot (a
+ * timeline stretch) the receiver's facing names that same contact side.
+ */
+function throwEnds(from, to, t0, t1, toward) {
   const pose = (t, id) => {
     const drawn = poseAt(state.play, t).entities.find((e) => e.id === id);
     const e = byId(id);
     if (drawn) return [r2(drawn.x), r2(drawn.y)];
     return e ? [r2(e.start[0]), r2(e.start[1])] : [0, 0];
   };
-  const a = pose(t0, from);
-  const b = pose(t1, to);
+  const centre = pose(t0, from);
+  const thrower = byId(from);
+  const rad = (((thrower && thrower.facing) || 0) * Math.PI) / 180;
+  const a = [
+    r2(centre[0] + Math.cos(rad) * RIM_REACH),
+    r2(centre[1] + Math.sin(rad) * RIM_REACH),
+  ];
+  const receiver = pose(t1, to);
+  let aim = toward;
+  if (!aim || Math.hypot(aim[0] - receiver[0], aim[1] - receiver[1]) < 1e-6) {
+    // Dropped on the receiver's centre: no side is nearer, so face back at the thrower.
+    aim = a;
+  }
+  const b = rimPoint(receiver, aim);
   return [
     [r2(t0), a[0], a[1]],
     [r2(t1), b[0], b[1]],
@@ -1617,14 +1827,28 @@ function setThrowSpan(th, t0, t1) {
   // The release state keeps naming nobody — that is what makes the disc airborne.
   states[th.i0] = [r2(t0), states[th.i0][1]];
   states[th.i1] = [r2(t1), th.to];
+  const rec = byId(th.to);
+  const catchPos = poseAt(state.play, r2(t1)).entities.find((e) => e.id === th.to);
+  let toward = null;
+  if (rec && catchPos) {
+    const rad = ((rec.facing || 0) * Math.PI) / 180;
+    toward = [
+      catchPos.x + Math.cos(rad) * RIM_REACH,
+      catchPos.y + Math.sin(rad) * RIM_REACH,
+    ];
+  }
+  const ends = throwEnds(th.from, th.to, r2(t0), r2(t1), toward);
   disc.flight = disc.flight
     .filter((f) => f[0] < th.t0 - 1e-9 || f[0] > th.t1 + 1e-9)
-    .concat(throwEnds(th.from, th.to, r2(t0), r2(t1)))
+    .concat(ends)
     .sort((a, b) => a[0] - b[0]);
   th.t0 = r2(t0);
   th.t1 = r2(t1);
-  renderAll();
-  renderRail();
+  if (rec && catchPos) {
+    const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
+    if (f !== null) rec.facing = f;
+  }
+  renderTimelineEdit();
 }
 
 /** The two ownership states that make up the throw starting at `t0`, and the ones either side. */
@@ -1657,6 +1881,90 @@ function timeAtClientX(clientX) {
 }
 
 /** Release the throw being drawn: only a player can catch it. */
+/**
+ * The keys belonging to one drawn gesture, per object. A gesture stamps its group id on the
+ * first key of a track and every key after it inherits that owner until the next stamp, so
+ * the run is read back the same way `trackGroups` reads it. Also returns the neighbouring
+ * key times either side, which are the walls a move or stretch may not cross.
+ */
+function groupTracks(play, group) {
+  const tracks = [];
+  for (const e of play.entities) {
+    const keys = e.waypoints;
+    let owner = 0;
+    const indices = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k.length > 3 && k[3]) owner = k[3];
+      if (owner === group) indices.push(i);
+    }
+    if (!indices.length) continue;
+    const first = indices[0];
+    const last = indices[indices.length - 1];
+    tracks.push({
+      e,
+      indices,
+      times: indices.map((i) => keys[i][0]),
+      prev: first > 0 ? keys[first - 1][0] : null,
+      next: last < keys.length - 1 ? keys[last + 1][0] : null,
+    });
+  }
+  return tracks;
+}
+
+/** The gesture's bounds and the walls a timeline edit has to stay inside. */
+function groupBounds(play, group) {
+  const tracks = groupTracks(play, group);
+  if (!tracks.length) return null;
+  let lo = 0;
+  let hi = play.duration;
+  let t0 = Infinity;
+  let t1 = -Infinity;
+  let minGap = Infinity;
+  for (const tr of tracks) {
+    if (tr.prev !== null) lo = Math.max(lo, tr.prev + KEY_GAP);
+    if (tr.next !== null) hi = Math.min(hi, tr.next - KEY_GAP);
+    t0 = Math.min(t0, tr.times[0]);
+    t1 = Math.max(t1, tr.times[tr.times.length - 1]);
+    for (let i = 1; i < tr.times.length; i++) {
+      const gap = tr.times[i] - tr.times[i - 1];
+      if (gap < minGap) minGap = gap;
+    }
+  }
+  const span = t1 - t0;
+  // Times are stored to 2 decimals; condensing must never round two keys of one track onto
+  // the same instant (normalize keeps the last, which would silently delete keys).
+  const floor = minGap === Infinity ? 0 : (span * 0.01) / minGap;
+  const minSpan = span < 1e-9 ? 0 : Math.max(SPAN_MIN, floor);
+  return { tracks, lo, hi, t0, t1, minSpan };
+}
+
+/**
+ * Re-time one player gesture: every key in the group is mapped from the old span to the new
+ * one, which moves the bar when the span is translated and stretches/condenses it when the
+ * span changes length. Positions stay put — this is the same move played faster or slower.
+ */
+function setGroupSpan(done, t0, t1) {
+  const old = done.base1 - done.base0;
+  const factor = old > 1e-9 ? (t1 - t0) / old : 1;
+  for (let n = 0; n < done.tracks.length; n++) {
+    const tr = done.tracks[n];
+    const keys = tr.e.waypoints;
+    for (let j = 0; j < tr.indices.length; j++) {
+      keys[tr.indices[j]][0] = r2(t0 + (tr.times[j] - done.base0) * factor);
+    }
+  }
+  renderTimelineEdit();
+}
+
+/** Repaint after a timeline drag without rebuilding the field markup every move. */
+function renderTimelineEdit() {
+  renderEntities();
+  renderDisc();
+  renderRail();
+  updateStatus();
+}
+
 function endThrow(th, drop) {
   const near = playerUnder(drop);
   if (!near) {
@@ -1667,7 +1975,7 @@ function endThrow(th, drop) {
     flash(`${label(th.from)} cannot throw to themself`);
     return;
   }
-  commitThrow(th.from, near.id, th.t0);
+  commitThrow(th.from, near.id, th.t0, drop);
 }
 
 /** Turn a player so `from` is away from their rim, so the disc snaps to that side. */
@@ -1707,6 +2015,10 @@ document.addEventListener('keydown', (evt) => {
   if (evt.key === 'Escape') {
     // The menu is the innermost thing on screen, so it gets the key first: one Escape
     // closes the menu, the next drops the selection.
+    if (!barMenu.hidden) {
+      closeBarMenu();
+      return;
+    }
     if (!defMenu.hidden) {
       closeDefMenu();
       return;
@@ -1759,7 +2071,7 @@ entityLayer.addEventListener('keydown', (evt) => {
 sizeRange.addEventListener('input', () => {
   const v = Number(sizeRange.value);
   state.scale = Number.isFinite(v) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, v)) : SCALE_DEFAULT;
-  sizeValue.textContent = `${state.scale.toFixed(1)}\u00d7`;
+  sizeValue.textContent = `${state.scale.toFixed(2)}\u00d7`;
   renderEntities();
 });
 playBtn.addEventListener('click', () => {
@@ -1775,12 +2087,20 @@ scrub.addEventListener('input', () => {
   setTime(t);
 });
 
+snapSwitch.addEventListener('click', (evt) => {
+  const seg = evt.target.closest('[data-snap]');
+  if (!seg) return;
+  state.snapTo = seg.dataset.snap === 'end' ? 'end' : 'start';
+  syncControls();
+});
+
 zoomSwitch.addEventListener('click', (evt) => {
   const seg = evt.target.closest('[data-zoom]');
   if (!seg) return;
-  const want = seg.dataset.zoom === 'goal';
-  if (want === state.zoomGoal) return;
-  state.zoomGoal = want;
+  const want = seg.dataset.zoom;
+  if (want !== 'full' && want !== 'goal' && want !== 'clear' && want !== 'mid') return;
+  if (want === state.zoom) return;
+  state.zoom = want;
   // The field first: the rail measures the pitch to decide its own width, so it has to be
   // looking at the box the new crop produced, not the old one.
   renderField();
@@ -1790,10 +2110,55 @@ zoomSwitch.addEventListener('click', (evt) => {
 });
 // Zoom is the only mode whose viewBox depends on the window, so it needs a re-measure.
 window.addEventListener('resize', () => {
-  if (state.zoomGoal) renderField();
+  if (state.zoom !== 'full') renderField();
   // The playhead and the second-grid are measured in pixels, so a resize invalidates them
   // even though not a single byte of the play changed.
   renderRail();
+});
+
+/** Clamp a timed track to `duration`, keeping the last key when two collapse onto one time. */
+function clampTrackTimes(keys, duration) {
+  const byTime = new Map();
+  for (const k of keys) {
+    const t = r2(Math.min(Math.max(k[0], 0), duration));
+    const next = k.slice();
+    next[0] = t;
+    byTime.set(t, next);
+  }
+  return [...byTime.values()].sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Change the play's end time. The whole timeline is measured against it, so the scrub,
+ * bars, playhead and any keyframes that would now sit past the end all move with it.
+ */
+function setDuration(raw) {
+  const n = Number(raw);
+  const want = Number.isFinite(n) ? n : state.play.duration;
+  const duration = r2(Math.min(DURATION_MAX, Math.max(DURATION_MIN, want)));
+  const play = state.play;
+  play.duration = duration;
+  for (const e of play.entities) e.waypoints = clampTrackTimes(e.waypoints, duration);
+  play.disc.states = clampTrackTimes(play.disc.states, duration);
+  play.disc.flight = clampTrackTimes(play.disc.flight, duration);
+  if (state.time > duration) state.time = duration;
+  syncControls();
+  durationInput.value = duration.toFixed(1);
+  renderEntities();
+  renderDisc();
+  renderRail();
+  updateStatus();
+}
+
+durationInput.addEventListener('change', () => setDuration(durationInput.value));
+durationInput.addEventListener('keydown', (evt) => {
+  if (evt.key === 'Enter') {
+    evt.preventDefault();
+    durationInput.blur();
+  } else if (evt.key === 'Escape') {
+    durationInput.value = state.play.duration.toFixed(1);
+    durationInput.blur();
+  }
 });
 /**
  * A throw's box is the throw's duration, so the box is where you change it: grab an end and
@@ -1802,30 +2167,190 @@ window.addEventListener('resize', () => {
  */
 const snapTime = (v) => Math.round(v * (1 / THROW_STEP)) * THROW_STEP;
 let stretchEnded = false;
+let hoverBar = null;
+let hoverX = 0;
+
+/** Which part of a bar the pointer is over: the two edge strips are stretch grips. */
+function barEdgeAt(bar, clientX) {
+  const box = bar.getBoundingClientRect();
+  return clientX - box.left <= BAR_EDGE_PX ? 'start' : box.right - clientX <= BAR_EDGE_PX ? 'end' : 'whole';
+}
+
+function paintHoverCursor(bar, clientX, altKey) {
+  if (bar !== hoverBar) {
+    if (hoverBar && hoverBar.isConnected) delete hoverBar.dataset.cursor;
+    hoverBar = bar;
+  }
+  if (!bar) return;
+  hoverX = clientX;
+  bar.dataset.cursor = altKey ? 'crop' : barEdgeAt(bar, clientX) === 'whole' ? 'move' : 'stretch';
+}
+
+railRows.addEventListener('pointermove', (evt) => {
+  if (stretch) return;
+  const bar = evt.target.closest('.bar:not(.is-provisional)');
+  paintHoverCursor(bar, evt.clientX, evt.altKey);
+});
+
+railRows.addEventListener('pointerleave', () => {
+  if (!stretch) paintHoverCursor(null, 0, false);
+});
+
+window.addEventListener('keydown', (evt) => {
+  if (evt.key === 'Alt' && hoverBar && hoverBar.isConnected) {
+    paintHoverCursor(hoverBar, hoverX, true);
+  }
+});
+
+window.addEventListener('keyup', (evt) => {
+  if (evt.key === 'Alt' && hoverBar && hoverBar.isConnected) {
+    paintHoverCursor(hoverBar, hoverX, false);
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (hoverBar && hoverBar.isConnected) paintHoverCursor(hoverBar, hoverX, false);
+});
+
+/*
+ * Cropping keeps the original keys so the cut can be undone by dragging back out. A cut
+ * shortens the animation along its existing path: keys past the new end are dropped and a
+ * key is interpolated at the cut, so the endpoint lands earlier on the path instead of the
+ * whole path being squeezed into a shorter time.
+ */
+const cropMemory = new Map();
+
+function sameKeys(a, b) {
+  return a.length === b.length && a.every((k, i) => JSON.stringify(k) === JSON.stringify(b[i]));
+}
+
+function makeGroupCrop(group, info) {
+  const tracks = info.tracks.map((tr) => {
+    const keys = tr.e.waypoints;
+    const first = tr.indices[0];
+    const last = tr.indices[tr.indices.length - 1];
+    const prefix = keys.slice(0, first).map((k) => k.slice());
+    const suffix = keys.slice(last + 1).map((k) => k.slice());
+    const original = keys.slice(first, last + 1).map((k) => k.slice());
+    return { e: tr.e, prefix, suffix, original, current: original.map((k) => k.slice()) };
+  });
+  return { group, baseT1: info.t1, tracks };
+}
+
+function validGroupCrop(mem) {
+  for (const tr of mem.tracks) {
+    if (!state.play.entities.includes(tr.e)) return false;
+    const keys = tr.e.waypoints;
+    const pre = keys.slice(0, tr.prefix.length);
+    const suf = tr.suffix.length ? keys.slice(keys.length - tr.suffix.length) : [];
+    const mid = keys.slice(tr.prefix.length, keys.length - tr.suffix.length);
+    if (!sameKeys(pre, tr.prefix) || !sameKeys(suf, tr.suffix) || !sameKeys(mid, tr.current)) return false;
+  }
+  return true;
+}
+
+/** Keep the keys up to `t1`, interpolating one at the cut when it falls mid-segment. */
+function cropKeysAt(keys, t1) {
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k[0] <= t1 + 1e-9) {
+      out.push(k.slice());
+      continue;
+    }
+    const prev = out[out.length - 1];
+    const nt = r2(t1);
+    if (prev && nt > r2(prev[0])) {
+      const u = (t1 - prev[0]) / (k[0] - prev[0]);
+      out.push([
+        nt,
+        r2(prev[1] + (k[1] - prev[1]) * u),
+        r2(prev[2] + (k[2] - prev[2]) * u),
+      ]);
+    }
+    break;
+  }
+  return out;
+}
+
+function applyGroupCrop(mem, t1) {
+  for (const tr of mem.tracks) {
+    const kept = cropKeysAt(tr.original, t1);
+    tr.e.waypoints = tr.prefix
+      .concat(kept, tr.suffix)
+      .map((k) => k.slice());
+    tr.current = kept;
+  }
+}
 
 railRows.addEventListener('pointerdown', (evt) => {
-  const bar = evt.target.closest('.bar.is-throw');
+  const bar = evt.target.closest('.bar:not(.is-provisional)');
   if (!bar || evt.button > 0) return;
   const t0 = Number(bar.dataset.t0);
   const t1 = Number(bar.dataset.t1);
-  const th = G.format.throwsIn(state.play)[Number(bar.dataset.throw)];
-  const limits = throwLimits(t0, t1, th.from, th.to);
-  if (!th || limits.i0 < 0 || limits.i1 < 0) return;
-  const box = bar.getBoundingClientRect();
-  const edge =
-    evt.clientX - box.left <= BAR_EDGE_PX ? 'start' : box.right - evt.clientX <= BAR_EDGE_PX ? 'end' : 'whole';
+  const edge = barEdgeAt(bar, evt.clientX);
+  const anchor = snapTime(timeAtClientX(evt.clientX));
+  document.body.dataset.dragCursor = evt.altKey ? 'crop' : edge === 'whole' ? 'move' : 'stretch';
+
+  if (bar.classList.contains('is-throw')) {
+    const th = G.format.throwsIn(state.play)[Number(bar.dataset.throw)];
+    if (!th) return;
+    const limits = throwLimits(t0, t1, th.from, th.to);
+    if (limits.i0 < 0 || limits.i1 < 0) return;
+    stretch = {
+      kind: 'throw',
+      i0: limits.i0,
+      i1: limits.i1,
+      t0,
+      t1,
+      start0: t0,
+      start1: t1,
+      current0: t0,
+      current1: t1,
+      from: th.from,
+      to: th.to,
+      edge,
+      crop: evt.altKey,
+      lo: limits.lo,
+      hi: limits.hi,
+      minSpan: THROW_MIN,
+      anchor,
+      span: t1 - t0,
+      moved: false,
+    };
+    return;
+  }
+
+  const group = Number(bar.dataset.group);
+  const info = groupBounds(state.play, group);
+  if (!info) return;
+  let cropBase = null;
+  if (evt.altKey) {
+    cropBase = cropMemory.get(group);
+    if (!cropBase || !validGroupCrop(cropBase)) {
+      cropBase = makeGroupCrop(group, info);
+      cropMemory.set(group, cropBase);
+    }
+  }
   stretch = {
-    i0: limits.i0,
-    i1: limits.i1,
-    t0,
-    t1,
-    from: th.from,
-    to: th.to,
+    kind: 'player',
+    group,
+    tracks: info.tracks,
+    base0: info.t0,
+    base1: info.t1,
+    start0: info.t0,
+    start1: info.t1,
+    current0: info.t0,
+    current1: info.t1,
+    names: info.tracks.map((tr) => label(tr.e.id)).join(' + '),
     edge,
-    lo: limits.lo,
-    hi: limits.hi,
-    anchor: snapTime(timeAtClientX(evt.clientX)),
-    span: t1 - t0,
+    crop: evt.altKey,
+    cropBase,
+    lo: info.lo,
+    hi: info.hi,
+    minSpan: info.minSpan,
+    anchor,
+    span: info.t1 - info.t0,
     moved: false,
   };
 });
@@ -1834,31 +2359,72 @@ window.addEventListener('pointermove', (evt) => {
   if (!stretch) return;
   const at = snapTime(timeAtClientX(evt.clientX));
   const s0 = stretch;
-  let t0 = s0.t0;
-  let t1 = s0.t1;
-  if (s0.edge === 'start') {
-    t0 = Math.min(Math.max(at, s0.lo), s0.t1 - THROW_MIN);
+  let t0 = s0.start0;
+  let t1 = s0.start1;
+  if (s0.crop && s0.kind === 'player') {
+    // Crop: keep the start anchored and only change the end, so the gesture can be made
+    // shorter or longer but never slides earlier or later. The far wall is the uncropped
+    // end remembered from the first cut, so dragging right can only restore what was cut.
+    const shift = at - s0.anchor;
+    const loT1 = s0.start0 + s0.minSpan;
+    const maxT1 = Math.min(s0.hi, s0.cropBase ? s0.cropBase.baseT1 : s0.start1);
+    t1 = Math.max(Math.min(s0.start1 + shift, maxT1), loT1);
+  } else if (s0.crop) {
+    // A throw's ends are the release and the catch, so cropping only pulls the catch in
+    // (and dragging back out can return to where this drag started).
+    const shift = at - s0.anchor;
+    const loT1 = s0.start0 + s0.minSpan;
+    t1 = Math.max(Math.min(s0.start1 + shift, s0.start1), loT1);
+  } else if (s0.edge === 'start') {
+    const hiT0 = Math.max(s0.lo, s0.start1 - s0.minSpan);
+    t0 = Math.min(Math.max(at, s0.lo), hiT0);
   } else if (s0.edge === 'end') {
-    t1 = Math.max(Math.min(at, s0.hi), s0.t0 + THROW_MIN);
+    const loT1 = Math.min(s0.hi, s0.start0 + s0.minSpan);
+    t1 = Math.max(Math.min(at, s0.hi), loT1);
   } else {
-    const shift = Math.min(Math.max(at - s0.anchor, s0.lo - s0.t0), s0.hi - s0.t1);
-    t0 = s0.t0 + shift;
-    t1 = t0 + s0.span;
+    const shift = Math.min(Math.max(at - s0.anchor, s0.lo - s0.start0), s0.hi - s0.start1);
+    t0 = s0.start0 + shift;
+    t1 = s0.start1 + shift;
   }
-  if (Math.abs(t0 - s0.t0) < 1e-9 && Math.abs(t1 - s0.t1) < 1e-9) return;
-  stretch.moved = true;
-  setThrowSpan(stretch, t0, t1);
+  if (Math.abs(t0 - s0.current0) < 1e-9 && Math.abs(t1 - s0.current1) < 1e-9) return;
+  s0.current0 = t0;
+  s0.current1 = t1;
+  s0.moved = true;
+  if (s0.kind === 'player') {
+    if (s0.crop) {
+      applyGroupCrop(s0.cropBase, t1);
+      renderTimelineEdit();
+    } else {
+      setGroupSpan(s0, t0, t1);
+    }
+  } else {
+    setThrowSpan(s0, t0, t1);
+  }
   evt.preventDefault();
 });
 
 window.addEventListener('pointerup', () => {
+  delete document.body.dataset.dragCursor;
   if (!stretch) return;
   const done = stretch;
   stretch = null;
   stretchEnded = done.moved;
   if (!done.moved) return;
   renderRail();
-  flash(`Throw ${label(done.from)} → ${label(done.to)} · ${done.t0.toFixed(1)}–${done.t1.toFixed(1)} s`);
+  if (done.kind === 'player') {
+    flash(`${done.names} · ${done.current0.toFixed(1)}–${done.current1.toFixed(1)} s`);
+  } else {
+    flash(`Throw ${label(done.from)} → ${label(done.to)} · ${done.t0.toFixed(1)}–${done.t1.toFixed(1)} s`);
+  }
+});
+
+window.addEventListener('pointercancel', () => {
+  delete document.body.dataset.dragCursor;
+  if (!stretch) return;
+  const done = stretch;
+  stretch = null;
+  stretchEnded = done.moved;
+  if (done.moved) renderRail();
 });
 
 railRows.addEventListener('click', (evt) => {
@@ -1909,7 +2475,45 @@ orbitGroup.addEventListener('click', (evt) => {
   syncControls();
 });
 
+function placeResetMenu() {
+  resetMenu.hidden = false;
+  const anchor = resetBtn.getBoundingClientRect();
+  const box = resetMenu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.min(
+    Math.max(pad, anchor.left),
+    Math.max(pad, window.innerWidth - box.width - pad),
+  );
+  const top = Math.min(
+    Math.max(pad, anchor.bottom + 4),
+    Math.max(pad, window.innerHeight - box.height - pad),
+  );
+  resetMenu.style.left = `${Math.round(left)}px`;
+  resetMenu.style.top = `${Math.round(top)}px`;
+}
+
+function openResetMenu() {
+  closeDefMenu();
+  closeBarMenu();
+  resetBtn.setAttribute('aria-expanded', 'true');
+  placeResetMenu();
+}
+
+function closeResetMenu() {
+  if (resetMenu.hidden) return;
+  resetMenu.hidden = true;
+  resetBtn.setAttribute('aria-expanded', 'false');
+}
+
 resetBtn.addEventListener('click', () => {
+  if (resetMenu.hidden) openResetMenu();
+  else closeResetMenu();
+});
+
+resetNo.addEventListener('click', closeResetMenu);
+
+resetYes.addEventListener('click', () => {
+  closeResetMenu();
   stopPlaying();
   state.play = createPlay('Untitled play');
   state.selected = null;
@@ -1917,6 +2521,15 @@ resetBtn.addEventListener('click', () => {
   state.mode = 'place';
   clearPreview();
   renderAll();
+});
+
+document.addEventListener('keydown', (evt) => {
+  if (evt.key === 'Escape' && !resetMenu.hidden) {
+    // Escape cancels the question, never confirms it.
+    evt.preventDefault();
+    closeResetMenu();
+    resetBtn.focus();
+  }
 });
 
 // Keep the whole page from rubber-banding on iOS while dragging on the field.

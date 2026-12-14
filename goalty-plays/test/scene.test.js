@@ -20,6 +20,8 @@
     esc,
     fieldMarkup,
     goalViewBox,
+    clearViewBox,
+    midViewBox,
     sceneTransform,
     viewBoxFor,
   } = global.Goalty.scene;
@@ -158,8 +160,8 @@ test('disc markup is a disc, not a player', () => {
   assertNoBadNumbers(m, 'disc');
   assert.ok(m.includes('class="disc"') && m.includes('disc-hub'));
   assert.ok(!m.includes('marker'));
-  // two thirds of the old 0.64 yd radius, grabbed by exactly the drawn shape
-  assert.ok(Math.abs(MARKER.disc - (0.64 * 2) / 3) < 1e-12, `disc radius ${MARKER.disc}`);
+  // 0.5 m wide converted to yards, grabbed by exactly the drawn shape
+  assert.ok(Math.abs(MARKER.disc - 0.5 / 2 / 0.9144) < 1e-12, `disc radius ${MARKER.disc}`);
   const hitR = Number(/class="disc-hit" r="([\d.]+)"/.exec(m)[1]);
   assert.ok(Math.abs(hitR - MARKER.disc) < 0.001, `the grab circle is the disc (${hitR})`);
 });
@@ -190,6 +192,42 @@ test('zoom-on-goal viewBox is half the window wide and sits on the bottom edge',
   assert.ok(visible < rect.bounds.x1 - rect.bounds.x0, `only ${visible.toFixed(1)} of 46 yd visible`);
   const clearY = cy + (rect.clearLineX - cx);
   assert.ok(Math.abs(clearY - vb.y) < margin, 'the crop lands at the clear line');
+});
+
+test('zoom-on-clear viewBox mirrors goal: same size, clear edge pinned to the top', () => {
+  const w = 1280;
+  const h = 860;
+  const goal = goalViewBox(rect, w, h);
+  const clear = clearViewBox(rect, w, h);
+  assert.equal(clear.width, goal.width);
+  assert.equal(clear.height, goal.height);
+  assert.equal(clear.x, goal.x);
+  const full = viewBoxFor(rect, true);
+  assert.ok(Math.abs(clear.y - full.y) < 1e-9, 'clear edge is glued to the top');
+  const px = w / clear.width;
+  const cx = rect.bounds.x1 / 2;
+  const cy = rect.bounds.y1 / 2;
+  const clearEdge = cy + (rect.bounds.x0 - cx);
+  assert.ok(Math.abs(clear.y - (clearEdge - 0.8)) < 1e-9);
+  const visible = h / px;
+  assert.ok(visible < rect.bounds.x1 - rect.bounds.x0, `only ${visible.toFixed(1)} of 46 yd visible`);
+  assert.ok(clear.y + clear.height < full.y + full.height, 'goal end is cropped off the bottom');
+  assert.ok(Math.abs(clear.width / clear.height - w / h) < 1e-9);
+});
+
+test('zoom-on-mid viewBox has the same size and is centered on the field', () => {
+  const w = 1280;
+  const h = 860;
+  const goal = goalViewBox(rect, w, h);
+  const mid = midViewBox(rect, w, h);
+  assert.equal(mid.width, goal.width);
+  assert.equal(mid.height, goal.height);
+  assert.equal(mid.x, goal.x);
+  const full = viewBoxFor(rect, true);
+  assert.ok(Math.abs(mid.y + mid.height / 2 - (full.y + full.height / 2)) < 1e-9);
+  assert.ok(mid.y > full.y, 'clear end is cropped off the top');
+  assert.ok(mid.y + mid.height < full.y + full.height, 'goal end is cropped off the bottom');
+  assert.ok(Math.abs(mid.width / mid.height - w / h) < 1e-9);
 });
 
 test('zoom-on-goal never zooms out on a narrow window', () => {

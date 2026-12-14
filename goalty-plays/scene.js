@@ -27,29 +27,53 @@
  * oversized target makes a click land on the wrong player. Extra room for fingers is
  * added at pointer time (see `pickAt` in playmaker.js), never baked into the drawing.
  */
-const MARKER = Object.freeze({ radius: 1, disc: (0.64 * 2) / 3 });
+// 0.5 m across, converted to yards: radius = diameter / 2 / 0.9144.
+const DISC_RADIUS = 0.5 / 2 / 0.9144;
+const MARKER = Object.freeze({ radius: 1, disc: DISC_RADIUS });
 
 const f = (n) => String(Math.round(n * 1000) / 1000);
 const pt = (p) => `${f(p[0])} ${f(p[1])}`;
 const norm = (a) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
 
 /**
- * viewBox for "zoom on goal": the pitch plus its padding fills half the viewport width,
- * and its goal edge is pinned to the bottom of the screen, so the far end of the field is
- * cropped. Counting the padding inside the half is deliberate — the near touchline keeps
- * the same margin on its left as the far touchline has on its right, instead of one of
- * them landing on the middle of the window.
+ * viewBox for a zoomed end of the pitch: the pitch plus its padding fills half the
+ * viewport width, and one part of the field is glued to the screen: `anchor` is `'bottom'`
+ * for the goal end (field +x, rotated to the bottom), `'top'` for the clearing end, or
+ * `'middle'` to center the crop on the halfway line. Counting the padding inside the half is deliberate — the
+ * near touchline keeps the same margin on its left as the far touchline has on its right,
+ * instead of one of them landing on the middle of the window.
  * It never zooms out — on a window too narrow for half a pitch (a phone) it falls back to
  * the normal fit, which is already wider than half the viewport.
  */
-function goalViewBox(layout, widthPx, heightPx, margin = 0.8) {
+function endViewBox(layout, widthPx, heightPx, anchor, margin = 0.8) {
   const full = viewBoxFor(layout, true, margin); // left edge + full size, rotated
   const fit = Math.min(widthPx / full.width, heightPx / full.height);
   const zoom = Math.max(widthPx / 2 / full.width, fit); // full.width includes the padding
   const width = widthPx / zoom;
   const height = heightPx / zoom;
-  // Same left edge, same shape as the viewport, bottom edge glued to the goal box.
-  return { x: full.x, y: full.y + full.height - height, width, height };
+  // Same left edge, same shape as the viewport, anchored to the requested part of the field.
+  const y =
+    anchor === 'top'
+      ? full.y
+      : anchor === 'middle'
+        ? full.y + (full.height - height) / 2
+        : full.y + full.height - height;
+  return { x: full.x, y, width, height };
+}
+
+/** Zoom on the goal end: the clear end is cropped above the screen. */
+function goalViewBox(layout, widthPx, heightPx, margin = 0.8) {
+  return endViewBox(layout, widthPx, heightPx, 'bottom', margin);
+}
+
+/** Zoom on the clearing end: the goal end is cropped below the screen. */
+function clearViewBox(layout, widthPx, heightPx, margin = 0.8) {
+  return endViewBox(layout, widthPx, heightPx, 'top', margin);
+}
+
+/** Zoom on the middle of the field: both ends are cropped evenly. */
+function midViewBox(layout, widthPx, heightPx, margin = 0.8) {
+  return endViewBox(layout, widthPx, heightPx, 'middle', margin);
 }
 
 /** viewBox that contains the field, rotated if asked, plus a small margin. */
@@ -166,6 +190,8 @@ function entityMarkup(entity) {
     MARKER,
     viewBoxFor,
     goalViewBox,
+    clearViewBox,
+    midViewBox,
     sceneTransform,
     fieldMarkup,
     arcPath,

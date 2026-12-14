@@ -42,7 +42,16 @@
             Reverse brick
           </button>
         </div>
-        <button id="resetBtn" type="button" class="btn ghost">Reset</button>
+        <button
+          id="resetBtn"
+          type="button"
+          class="btn ghost"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="resetMenu"
+        >
+          Reset
+        </button>
       </div>
 
       <!--
@@ -52,31 +61,57 @@
         clue whether it resizes the players, the pitch or the panel.
       -->
       <div class="dock" id="viewDock" role="group" aria-label="View">
-        <div class="switch" id="zoomSwitch" role="group" aria-label="Field framing">
-          <button type="button" class="seg" data-zoom="full" aria-pressed="false">
-            Full pitch
+        <div class="orbit" id="zoomSwitch" role="group" aria-label="Zoom">
+          <span class="orbit-label" aria-hidden="true">Zoom:</span>
+          <button type="button" class="btn ghost" data-zoom="goal" aria-pressed="true">
+            Goal
           </button>
-          <button type="button" class="seg" data-zoom="goal" aria-pressed="true">
-            On goal
+          <button type="button" class="btn ghost" data-zoom="clear" aria-pressed="false">
+            Clear
           </button>
+          <button type="button" class="btn ghost" data-zoom="mid" aria-pressed="false">
+            Mid
+          </button>
+          <button type="button" class="btn ghost" data-zoom="full" aria-pressed="false">
+            Full
+          </button>
+        </div>
+        <div class="dock-snap">
+          <div class="orbit" id="snapSwitch" role="group" aria-label="Snap cursor to">
+            <span class="orbit-label" aria-hidden="true">Snap cursor to:</span>
+            <button
+              type="button"
+              class="btn ghost"
+              data-snap="start"
+              aria-pressed="true"
+              title="Put the playhead at the start of what you draw"
+            >
+              Start of path
+            </button>
+            <button
+              type="button"
+              class="btn ghost"
+              data-snap="end"
+              aria-pressed="false"
+              title="Put the playhead at the end of what you draw"
+            >
+              End of path
+            </button>
+          </div>
         </div>
         <div class="dock-size">
           <div class="dock-row">
             <label class="dock-label" for="sizeRange">Player size</label>
-            <output class="dock-value" id="sizeValue" for="sizeRange">0.7&times;</output>
+            <output class="dock-value" id="sizeValue" for="sizeRange">0.70&times;</output>
           </div>
           <input
             id="sizeRange"
             type="range"
-            min="0.6"
-            max="2"
-            step="0.1"
+            min="0.3"
+            max="1"
+            step="0.05"
             value="0.7"
-            aria-describedby="sizeNote"
           />
-          <p class="dock-note" id="sizeNote">
-            Only changes how big the markers are drawn — never the play.
-          </p>
         </div>
       </div>
 
@@ -111,6 +146,24 @@
             </button>
           </div>
         </div>
+      </div>
+
+      <!-- Right-clicking a timeline bar offers the one edit that has no drag: delete the
+           whole animation (both halves of a paired gesture, or a throw's states and flight). -->
+      <div class="menu" id="barMenu" role="menu" aria-label="Timeline animation" hidden>
+        <p class="menu-title" id="barMenuTitle">Animation</p>
+        <button type="button" class="menu-item menu-danger" id="barDelete" role="menuitem">
+          Delete
+        </button>
+      </div>
+
+      <!-- Reset is destructive, so it asks first instead of wiping the play on one click. -->
+      <div class="menu" id="resetMenu" role="menu" aria-label="Reset play" hidden>
+        <p class="menu-title">Are you sure?</p>
+        <button type="button" class="menu-item menu-danger" id="resetYes" role="menuitem">
+          Yes
+        </button>
+        <button type="button" class="menu-item" id="resetNo" role="menuitem">No</button>
       </div>
 
       <!--
@@ -150,7 +203,18 @@
         </div>
         <div class="rail-scale">
           <span class="rail-scale-label" aria-hidden="true">0 s</span>
-          <span class="rail-scale-end" id="railEnd">10.0 s</span>
+          <span class="rail-scale-end">
+            <input
+              id="durationInput"
+              class="rail-end-input"
+              type="text"
+              inputmode="decimal"
+              value="10.0"
+              size="4"
+              aria-label="Play duration in seconds, 0.5 to 30"
+            />
+            s
+          </span>
         </div>
         <div class="rail-body">
           <ol class="rail-rows" id="railRows"></ol>

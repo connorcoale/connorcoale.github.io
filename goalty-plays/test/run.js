@@ -19,9 +19,11 @@
     'format.js',
     'scene.js',
     'path.js',
+    'gif.js',
     'test/roundtrip.test.js',
     'test/path.test.js',
     'test/throws.test.js',
+    'test/gif.test.js',
     'test/scene.test.js',
   ];
 
