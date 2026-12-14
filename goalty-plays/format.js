@@ -33,7 +33,7 @@ const LIMITS = Object.freeze({
   labelChars: 4,
   textChars: 280,
   margin: 0.5, // yards kept between an entity and the field edge
-  defaultDuration: 10,
+  defaultDuration: 7.5,
   defaultArc: 1.2,
 });
 
@@ -272,7 +272,7 @@ const deg = (from, to) => {
 };
 
 /** A ready-to-edit 4v4 play on the rect layout. */
-function createPlay(name = 'Untitled play') {
+function createPlay(name = '') {
   const layout = getLayout('usa-4v4-rect');
   const cy = layout.width / 2;
   const brick = layout.brick;

@@ -897,6 +897,12 @@ body[data-drag-cursor='crop'] * {
   outline-offset: 2px;
 }
 
+/* An empty play name reads as a faint suggestion, not a committed value. */
+.gif-name::placeholder {
+  color: #94a3b8;
+  font-weight: 400;
+}
+
 .gif-check {
   display: inline-flex;
   align-items: center;

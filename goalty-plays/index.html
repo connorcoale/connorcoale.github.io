@@ -83,7 +83,7 @@
               type="button"
               class="btn ghost"
               data-snap="start"
-              aria-pressed="true"
+              aria-pressed="false"
               title="Put the playhead at the start of what you draw"
             >
               Start of path
@@ -92,7 +92,7 @@
               type="button"
               class="btn ghost"
               data-snap="end"
-              aria-pressed="false"
+              aria-pressed="true"
               title="Put the playhead at the end of what you draw"
             >
               End of path
@@ -129,7 +129,8 @@
             id="gifNameInput"
             class="gif-name"
             type="text"
-            value="Untitled play"
+            value=""
+            placeholder="Untitled play"
             maxlength="80"
             autocomplete="off"
             spellcheck="false"
@@ -137,7 +138,7 @@
           <button id="gifExportBtn" type="button" class="btn">Save GIF</button>
         </div>
         <label class="gif-check">
-          <input id="gifOverlayCheck" type="checkbox" checked />
+          <input id="gifOverlayCheck" type="checkbox" autocomplete="off" />
           <span>Show play name</span>
         </label>
       </div>
@@ -210,7 +211,7 @@
               <path d="M3 1.7h2.2v8.6H3zm3.8 0H9v8.6H6.8z" />
             </svg>
           </button>
-          <output id="timeLabel" class="time" for="scrub">0.0 / 10.0 s</output>
+          <output id="timeLabel" class="time" for="scrub">0.0 / 7.5 s</output>
         </div>
         <!-- The scrubber shares the lane's grid, so its dot travels the same 0–duration
              span as the playhead: drag the dot and the line under the tracks follows it. -->
@@ -221,7 +222,7 @@
               id="scrub"
               type="range"
               min="0"
-              max="10"
+              max="7.5"
               step="0.05"
               value="0"
               aria-label="Playhead, in seconds"
@@ -236,7 +237,7 @@
               class="rail-end-input"
               type="text"
               inputmode="decimal"
-              value="10.0"
+              value="7.5"
               size="4"
               aria-label="Play duration in seconds, 0.5 to 30"
             />

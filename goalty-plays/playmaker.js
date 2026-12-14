@@ -124,7 +124,7 @@ const WARN_GAP = 0.24; // gap between the marker and the triangle
 const PAIR_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? 'Option' : 'Alt';
 
 const state = {
-  play: createPlay('Untitled play'),
+  play: createPlay(),
   selected: null,
   /** Player marker scale, a view-only control (never serialized). */
   scale: SCALE_DEFAULT,
@@ -140,7 +140,7 @@ const state = {
   /** Which point a defender is orbited around, for the Option-drag gesture. Not serialized. */
   orbit: ORBIT_TARGETS[0],
   /** Where the playhead lands after a recorded move: 'start' (t0) or 'end' (t1). View-only. */
-  snapTo: 'start',
+  snapTo: 'end',
   /** Where the playhead is, in seconds. The field always shows this instant, not t = 0. */
   time: 0,
   /** True while the playhead is running. */
@@ -2686,7 +2686,7 @@ resetNo.addEventListener('click', closeResetMenu);
 resetYes.addEventListener('click', () => {
   closeResetMenu();
   stopPlaying();
-  state.play = createPlay('Untitled play');
+  state.play = createPlay();
   state.selected = null;
   state.time = 0;
   state.mode = 'place';
@@ -2911,6 +2911,11 @@ gifNameInput.addEventListener('focus', () => gifNameInput.select());
 durationInput.addEventListener('focus', () => durationInput.select());
 gifOverlayCheck.addEventListener('change', renderNameOverlay);
 gifExportBtn.addEventListener('click', exportGif);
+
+// Reassert the startup defaults even if the browser restored form state from a previous
+// visit (the name box and overlay switch are plain form controls, not part of `state`).
+gifNameInput.value = '';
+gifOverlayCheck.checked = false;
 
 renderAll();
 
