@@ -136,6 +136,12 @@ const BAR_EDGE_PX = 8;
 /** @type {{id: string, dx: number, dy: number, moved: boolean, from: number[]} | null} */
 let drag = null;
 const lastMove = { x: NaN, y: NaN };
+// Pointer moves are queued and drained once per animation frame: a high-rate mouse or a
+// trackpad can fire several events between paints, and only the last position needs DOM
+// work. Every event still contributes its sample to a recording, so paths lose nothing.
+const pendingMoves = [];
+const lastQueued = { x: NaN, y: NaN };
+let moveFrame = 0;
 
 /**
  * Where the disc is being held up while a gesture asks a question: "which O does it start
@@ -450,6 +456,8 @@ function barFor(spec, scale) {
   return bar;
 }
 
+let railScale = 0;
+
 function renderRail() {
   const ids = rowIds();
   if (railRows.dataset.rows !== ids.join(',')) buildRailRows();
@@ -460,6 +468,7 @@ function renderRail() {
   // so the bar you are drawing stays on screen instead of pinning to the right edge.
   const live = drag && drag.record ? recordSpan(drag.record) : null;
   const scale = Math.max(0.1, state.play.duration, live ? live.t1 : 0);
+  railScale = scale;
   railEnd.textContent = `${scale.toFixed(1)} s`;
 
   const bars = [];
@@ -971,6 +980,8 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
       };
       lastMove.x = NaN;
       lastMove.y = NaN;
+      lastQueued.x = NaN;
+      lastQueued.y = NaN;
       board.classList.add('recording');
       return true;
     }
@@ -999,6 +1010,8 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
     }
     lastMove.x = NaN;
     lastMove.y = NaN;
+    lastQueued.x = NaN;
+    lastQueued.y = NaN;
     board.classList.add('recording');
     return true;
   }
@@ -1024,6 +1037,8 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
   drag = { id, dx: cur[0] - p[0], dy: cur[1] - p[1], moved: false, from: cur };
   lastMove.x = NaN;
   lastMove.y = NaN;
+  lastQueued.x = NaN;
+  lastQueued.y = NaN;
   setSelected(id);
   board.classList.add('dragging');
   return true;
@@ -1072,14 +1087,104 @@ function shiftPlayer(e, target) {
  * The one movement path. Pointer events and mouse events both land here; the second copy
  * of the same coordinates is dropped, so an engine that sends both does not work twice.
  */
+/** The field point a pointer position drags to, clamped inside the playable margin. */
+function dragTarget(clientX, clientY) {
+  if (!drag) return null;
+  const p = toField({ clientX, clientY });
+  if (!p) return null;
+  return clampToField(layout(), [p[0] + drag.dx, p[1] + drag.dy], LIMITS.margin);
+}
+
+/** Add one sample to the gesture's buffer without touching the DOM. */
+function noteRecordSample(target) {
+  if (!drag || !drag.record) return;
+  drag.record.samples.push(target);
+  if (drag.pair) {
+    const prev = drag.record.samples[drag.record.samples.length - 2];
+    if (prev) {
+      drag.pair.travel = (drag.pair.travel || 0) + Math.hypot(target[0] - prev[0], target[1] - prev[1]);
+    }
+    drag.pair.samples.push(orbiterAt(target, drag.pair));
+  }
+}
+
+/** Queue a pointer move; the frame tick paints once with the latest position. */
+function queueMove(clientX, clientY) {
+  if (!drag) return;
+  if (clientX === lastQueued.x && clientY === lastQueued.y) return;
+  lastQueued.x = clientX;
+  lastQueued.y = clientY;
+  pendingMoves.push([clientX, clientY]);
+  if (!moveFrame) moveFrame = requestAnimationFrame(flushMoves);
+}
+
+/** Drain the queue: recording keeps every sample, the DOM is only updated at the last one. */
+function flushMoves() {
+  if (moveFrame) {
+    cancelAnimationFrame(moveFrame);
+    moveFrame = 0;
+  }
+  if (!pendingMoves.length) return;
+  const queued = pendingMoves.splice(0, pendingMoves.length);
+  if (!drag) return;
+  const last = queued[queued.length - 1];
+  let sampled = false;
+  if (drag.record) {
+    for (let i = 0; i < queued.length - 1; i++) {
+      const target = dragTarget(queued[i][0], queued[i][1]);
+      if (!target) continue;
+      drag.moved = true;
+      noteRecordSample(target);
+      sampled = true;
+    }
+  }
+  // If intermediate samples arrived, the DOM is behind them even when the last point is
+  // where it already was — so bypass moveTo's duplicate guard.
+  if (sampled) {
+    lastMove.x = NaN;
+    lastMove.y = NaN;
+  }
+  moveTo(last[0], last[1]);
+}
+
+/**
+ * The middle of a recording gesture, drawn cheaply: the provisional bar grows in place,
+ * and the full rail pass (which measures layout and re-reads every lane) is left for the
+ * release. Only a scale change — the gesture pushing past the end of the play — needs a
+ * real re-render, because committed bars are positioned as percentages of the scale.
+ */
+function renderProvisional() {
+  const live = drag && drag.record ? recordSpan(drag.record) : null;
+  if (!live) return;
+  const scale = Math.max(0.1, state.play.duration, live.t1);
+  if (Math.abs(scale - railScale) > 1e-9) {
+    renderRail();
+    return;
+  }
+  railEnd.textContent = `${scale.toFixed(1)} s`;
+  for (const id of [drag.id].concat(drag.pair ? [drag.pair.id] : [])) {
+    const row = railRows.querySelector(`.track-row[data-id="${cssId(id)}"]`);
+    if (!row) continue;
+    const lane = row.querySelector('.track-lane');
+    let bar = lane.querySelector('.bar.is-provisional');
+    if (!bar) {
+      bar = barFor({ id, ...live, provisional: true }, scale);
+      lane.appendChild(bar);
+    }
+    bar.dataset.t0 = String(live.t0);
+    bar.dataset.t1 = String(live.t1);
+    bar.style.left = `${(live.t0 / scale) * 100}%`;
+    bar.style.width = `${Math.max(0, (live.t1 - live.t0) / scale) * 100}%`;
+  }
+}
+
 function moveTo(clientX, clientY) {
   if (!drag) return false;
   if (clientX === lastMove.x && clientY === lastMove.y) return false;
   lastMove.x = clientX;
   lastMove.y = clientY;
-  const p = toField({ clientX, clientY });
-  if (!p) return false;
-  const target = clampToField(layout(), [p[0] + drag.dx, p[1] + drag.dy], LIMITS.margin);
+  const target = dragTarget(clientX, clientY);
+  if (!target) return false;
   drag.moved = true;
 
   if (drag.throw) {
@@ -1101,16 +1206,11 @@ function moveTo(clientX, clientY) {
     if (!e) return false;
     const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
     if (g) applyEntityTransform(g, { start: target, facing: e.facing });
-    drag.record.samples.push(target);
+    noteRecordSample(target);
     if (drag.pair) {
       const mate = byId(drag.pair.id);
       if (mate) {
-        const prev = drag.record.samples[drag.record.samples.length - 2];
-        if (prev) {
-          drag.pair.travel = (drag.pair.travel || 0) + Math.hypot(target[0] - prev[0], target[1] - prev[1]);
-        }
-        const mp = orbiterAt(target, drag.pair);
-        drag.pair.samples.push(mp);
+        const mp = drag.pair.samples[drag.pair.samples.length - 1];
         const mg = entityLayer.querySelector(`[data-id="${cssId(mate.id)}"]`);
         if (mg) applyEntityTransform(mg, { start: mp, facing: mate.facing });
         drawPreview(drag.pair.id, drag.pair.samples);
@@ -1119,7 +1219,7 @@ function moveTo(clientX, clientY) {
     if (drag.record.t0 === 0 && holderId() === e.id) renderDisc();
     drawPreview(e.id, drag.record.samples);
     // The track grows while you draw it: same numbers as the release will commit.
-    renderRail();
+    renderProvisional();
     chip(`${fmt(target[0])}, ${fmt(target[1])}`);
     return true;
   }
@@ -1159,7 +1259,10 @@ board.addEventListener('pointerdown', (evt) => {
 });
 
 board.addEventListener('pointermove', (evt) => {
-  if (moveTo(evt.clientX, evt.clientY)) evt.preventDefault();
+  if (drag) {
+    queueMove(evt.clientX, evt.clientY);
+    evt.preventDefault();
+  }
   noteMenuTravel(evt.clientX, evt.clientY);
 });
 
@@ -1172,7 +1275,7 @@ board.addEventListener('mousedown', (evt) => {
 });
 
 window.addEventListener('mousemove', (evt) => {
-  if (drag) moveTo(evt.clientX, evt.clientY);
+  if (drag) queueMove(evt.clientX, evt.clientY);
   noteMenuTravel(evt.clientX, evt.clientY);
 });
 
@@ -1283,6 +1386,7 @@ function commitRecord(finished) {
   }
   if (!added) {
     flash('Nothing recorded — drag to draw a path');
+    renderRail();
     return;
   }
   if (t1 > state.play.duration) state.play.duration = Math.ceil(t1 * 10) / 10;
@@ -1296,6 +1400,10 @@ function commitRecord(finished) {
 
 function endDrag(evt) {
   if (!drag) return;
+  // The release can arrive before the frame that would have painted the last move, so take
+  // its position and drain the queue before the gesture is judged.
+  if (evt && typeof evt.clientX === 'number') pendingMoves.push([evt.clientX, evt.clientY]);
+  flushMoves();
   const finished = drag;
   drag = null;
   board.classList.remove('dragging');

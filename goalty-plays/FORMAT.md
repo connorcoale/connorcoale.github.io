@@ -190,10 +190,14 @@ is touching them.
 - No waypoints ⇒ the entity is static at `start`.
 - **Each segment keeps its own duration.** A player who waits 2 s then cuts for 0.5 s
   moves at correspondingly different speeds; segments are never normalized.
-- Curve = **centripetal Catmull-Rom** with per-segment time clamping, so players never
-  move backwards in time and the path does not overshoot the keyframes.
+- Between two stops the motion is a **straight line** (`lerpStops`), held flat outside the
+  first and last. A curved interpolation (centripetal Catmull-Rom) was in the plan and is
+  deliberately *not* implemented: the drawn path is simplified to 0.15 yd before it becomes
+  keys, so a curve already reads as a curve from its stops, and bending between them would
+  make the drawn line disagree with the stops the file stores.
 - If `disc.states` says an entity holds the disc, the disc is drawn at that entity's
-  interpolated position. Otherwise interpolate `disc.flight` with a loft of `arc`.
+  interpolated position. Otherwise interpolate `disc.flight` in a straight line — `disc.arc`
+  round-trips but is not drawn yet (a lofted flight is unimplemented).
 - **A receiver stands still from the catch on.** Their own keyframes are untouched — the file
   keeps every frame it was given — but the drawn pose caps their local time at the earliest
   time `disc.states` gives them the disc. A player's animation describes the work that got
