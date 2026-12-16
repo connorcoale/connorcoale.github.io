@@ -16,8 +16,8 @@
       Full-screen guards, toggled by playmaker.js:
         - #mobileGuard blocks phones/tablets outright (the app needs a fine pointer and a
           full keyboard).
-        - #tinyGuard blocks windows below about half the physical screen's width, where the
-          controls no longer fit beside the field.
+        - #tinyGuard blocks the window once the bottom-right controls would extend left of
+          the timeline card, i.e. they no longer fit beside the field.
     -->
     <div class="guard" id="mobileGuard" role="alertdialog" aria-modal="true" aria-labelledby="mobileGuardTitle" hidden>
       <div class="guard-card">

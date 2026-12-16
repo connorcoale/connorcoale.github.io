@@ -81,6 +81,7 @@ const timeLabel = document.getElementById('timeLabel');
 const resetBtn = document.getElementById('resetBtn');
 const railRows = document.getElementById('railRows');
 const railHead = document.getElementById('railHead');
+const rail = document.getElementById('rail');
 const durationInput = document.getElementById('durationInput');
 const orbitGroup = document.getElementById('orbitGroup');
 const orbitButtons = Array.from(orbitGroup.querySelectorAll('[data-orbit]'));
@@ -693,27 +694,57 @@ function isMobileBrowser() {
   return false;
 }
 
-// Below this fraction of the physical screen's width the controls can no longer be laid out
-// without covering the field, so a full-screen guard blocks the app.
-const TINY_SCREEN_FRACTION = 0.5;
-const TINY_MIN_PX = 420;
-
 /**
  * Full-screen guards, mutually exclusive:
  *   - mobile: the browser itself is a phone/tablet, so the app is blocked outright.
- *   - tiny: the window is below about half the physical screen's width.
+ *   - tiny: the bottom-right controls (dock + GIF panel) would extend left of the timeline
+ *     card, i.e. they no longer fit beside the field. Measured from the laid-out rects in
+ *     sizeRail() rather than guessed from screen width, so it fires right at the track's
+ *     left edge instead of after the controls have already covered part of the field.
  * The mobile guard wins because a phone is never fixed by resizing the window.
  */
 function syncGuards() {
   const mobile = isMobileBrowser();
-  const limit = Math.max(TINY_MIN_PX, Math.round(window.screen.availWidth * TINY_SCREEN_FRACTION));
-  const tooNarrow = window.innerWidth < limit;
   if (mobileGuard) mobileGuard.hidden = !mobile;
-  if (tinyGuard) tinyGuard.hidden = mobile || !tooNarrow;
+  return mobile;
+}
+
+/**
+ * The toolbar's full single-row width, measured in the *unsqueezed* state. The question
+ * "would one full-size row overlap the field?" must not depend on its own answer:
+ * `body.is-narrow` shrinks the orbit buttons, so measuring with the class still set returns
+ * a smaller width, which votes to drop the class, which re-widens the buttons, and the two
+ * states oscillate at the boundary. Removing the class first makes the measurement a fixed
+ * input. Every button is fixed/min-width and there is no web font, so the answer is constant
+ * per device-pixel ratio: measure once and cache it, so `sizeRail()` never forces a toolbar
+ * re-layout just to re-learn the same number on every resize frame.
+ */
+let toolbarRowWidth = 0;
+let toolbarRowDpr = 0;
+function unsqueezedToolbarWidth(toolbarEl) {
+  const dpr = window.devicePixelRatio || 1;
+  if (toolbarRowWidth > 0 && toolbarRowDpr === dpr) return toolbarRowWidth;
+  const prevWidth = toolbarEl.style.width;
+  const prevMax = toolbarEl.style.maxWidth;
+  const prevDir = toolbarEl.style.flexDirection;
+  const prevWrap = toolbarEl.style.flexWrap;
+  document.body.classList.remove('is-narrow');
+  toolbarEl.style.width = 'max-content';
+  toolbarEl.style.maxWidth = 'none';
+  toolbarEl.style.flexDirection = 'row';
+  toolbarEl.style.flexWrap = 'nowrap';
+  const width = toolbarEl.getBoundingClientRect().width;
+  toolbarEl.style.width = prevWidth;
+  toolbarEl.style.maxWidth = prevMax;
+  toolbarEl.style.flexDirection = prevDir;
+  toolbarEl.style.flexWrap = prevWrap;
+  toolbarRowWidth = width;
+  toolbarRowDpr = dpr;
+  return width;
 }
 
 function sizeRail() {
-  syncGuards();
+  const mobile = syncGuards();
 
   // The board's own box is not the field: it is whatever the viewBox aspect makes it, and it
   // is full-width when zoomed. What the rail must clear is the drawn pitch, so take the four
@@ -736,19 +767,7 @@ function sizeRail() {
   // Decide whether the toolbar wraps BEFORE reading its bottom for the rail clearance: a
   // wrapped toolbar is taller, so the rail must sit below the final state, not the old one.
   const toolbarEl = document.querySelector('.toolbar');
-  const prevWidth = toolbarEl.style.width;
-  const prevMax = toolbarEl.style.maxWidth;
-  const prevDir = toolbarEl.style.flexDirection;
-  const prevWrap = toolbarEl.style.flexWrap;
-  toolbarEl.style.width = 'max-content';
-  toolbarEl.style.maxWidth = 'none';
-  toolbarEl.style.flexDirection = 'row';
-  toolbarEl.style.flexWrap = 'nowrap';
-  const singleRowWidth = toolbarEl.getBoundingClientRect().width;
-  toolbarEl.style.width = prevWidth;
-  toolbarEl.style.maxWidth = prevMax;
-  toolbarEl.style.flexDirection = prevDir;
-  toolbarEl.style.flexWrap = prevWrap;
+  const singleRowWidth = unsqueezedToolbarWidth(toolbarEl);
   // The toolbar's right edge sits 8px (0.5rem) from the window edge; wrap as soon as the
   // single row would reach within 8px of the field's right sideline.
   const toolbarRoom = window.innerWidth - 8 - 8 - right;
@@ -822,6 +841,17 @@ function sizeRail() {
   const room = Math.round(dock2.top - top - 10);
   rail.style.maxHeight = dock2.height ? `${Math.max(140, room)}px` : '';
   rail.classList.toggle('is-tight', dock2.height > 0 && room < rail.scrollHeight);
+
+  // The tiny guard follows the real layout boundary, not a guessed screen fraction: the
+  // moment the bottom-right controls (dock / GIF panel) would extend left of the timeline
+  // card, they no longer fit beside the field. A small tolerance absorbs the sub-pixel
+  // rounding between the panel's `fieldEdge` and the rail's own left edge when the panel is
+  // sitting beside the sideline (they are the same line, so it must not self-trigger).
+  const trackLeft = rail.getBoundingClientRect().left;
+  const panelLeft = gifPanel ? gifPanel.getBoundingClientRect().left : Infinity;
+  const tooNarrow = Math.min(dock2.left, panelLeft) < trackLeft - 0.5;
+  if (tinyGuard) tinyGuard.hidden = mobile || !tooNarrow;
+
   layoutDirty = false;
 }
 
@@ -1212,6 +1242,7 @@ function orbitSnap(id, key) {
     shiftPlayer(e, to);
     faceToward(e, oPos);
   });
+  resyncThrows(new Set([id]));
   renderEntities(); // markSelection() runs inside renderEntities()
   renderRail();
   renderHoverNotice();
@@ -1359,6 +1390,8 @@ function deleteBarTarget() {
     name = edit((play) => deleteThrow(play, -target.group - 1));
   } else {
     name = edit((play) => deleteGroup(play, target.group));
+    // Deleting a gesture rewrites the paths it moved; re-sync any throw they cross.
+    resyncThrows();
   }
   if (!name) return;
   flash(`Deleted ${name}`);
@@ -1798,6 +1831,9 @@ function moveTo(clientX, clientY) {
     if (!e) return false;
     const hadTrack = e.waypoints.length > 0;
     const pos = edit(() => shiftPlayer(e, target));
+    // A moved player may be the thrower or receiver of a pass drawn earlier; the flight's
+    // stored endpoints are derived from their drawing, so re-sync while the drag is live.
+    resyncThrows(new Set([e.id]));
     const g = entityEls.get(e.id);
     if (g) applyEntityTransform(g, e);
     if (hadTrack) {
@@ -1966,6 +2002,9 @@ function commitRecord(finished) {
       state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
     });
   }
+  // The recorded cut may cross a pass's flight window, moving the receiver at the catch; the
+  // throw's stored endpoints must follow the new drawing.
+  resyncThrows(new Set(tracks.map((t) => t.id)));
   const names = tracks.map((t) => label(t.id)).join(' + ');
   flash(
     `Recorded ${names} from ${t0.toFixed(1)}–${t1.toFixed(1)} s` +
@@ -2240,6 +2279,50 @@ function throwEnds(from, to, t0, t1, toward) {
     [r2(t0), a[0], a[1]],
     [r2(t1), b[0], b[1]],
   ];
+}
+
+/**
+ * Re-derive one throw's stored flight keys from the drawings at its release and catch.
+ *
+ * The flight endpoints are *derived* data — the thrower's rim at `t0` and the receiver's
+ * rim at `t1` — so when a player is moved after the throw was drawn, the keys must follow
+ * the player instead of staying where the throw was first aimed. The receiver's `facing`
+ * records the contact side, so this only re-reads the positions; the rim side is preserved.
+ */
+function resyncThrow(th) {
+  const disc = state.play.disc;
+  const rec = byId(th.to);
+  const catchPos = poseAt(state.play, th.t1).entities.find((e) => e.id === th.to);
+  let toward = null;
+  if (rec && catchPos) {
+    const rad = ((rec.facing || 0) * Math.PI) / 180;
+    toward = [catchPos.x + Math.cos(rad) * RIM_REACH, catchPos.y + Math.sin(rad) * RIM_REACH];
+  }
+  const ends = throwEnds(th.from, th.to, th.t0, th.t1, toward);
+  disc.flight = disc.flight
+    .filter((f) => f[0] < th.t0 - 1e-9 || f[0] > th.t1 + 1e-9)
+    .concat(ends)
+    .sort((a, b) => a[0] - b[0]);
+  if (rec && catchPos) {
+    const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
+    if (f !== null) rec.facing = f;
+  }
+}
+
+/**
+ * Re-sync the flight keys of throws touched by a player move. `ids` is the set of entity
+ * ids whose drawn path just changed; a throw is re-synced when either endpoint (thrower or
+ * receiver) is in it. With no `ids`, every throw is re-synced (for edits that drop a whole
+ * gesture without tracking who it moved). Runs inside `edit()` so the flight rewrite drops
+ * the cached pose index once, after the read.
+ */
+function resyncThrows(ids) {
+  edit(() => {
+    for (const th of throwsIn(state.play)) {
+      if (ids && !ids.has(th.from) && !ids.has(th.to)) continue;
+      resyncThrow(th);
+    }
+  });
 }
 
 /**
@@ -2520,6 +2603,7 @@ function nudge(id, dx, dy) {
   if (!e) return;
   const hadTrack = e.waypoints.length > 0;
   edit(() => shiftPlayer(e, [e.start[0] + dx, e.start[1] + dy]));
+  resyncThrows(new Set([id]));
   const g = entityEls.get(e.id);
   if (g) applyEntityTransform(g, e);
   if (hadTrack) {
@@ -2586,10 +2670,13 @@ zoomSwitch.addEventListener('click', (evt) => {
   coordChip.textContent = '';
 });
 // Zoom is the only mode whose viewBox depends on the window, so it needs a re-measure.
-window.addEventListener('resize', () => {
-  closeDefMenu();
-  closeBarMenu();
-  closeResetMenu();
+// Resize events can arrive faster than the browser paints (several per frame mid-drag), so
+// the heavy chrome pass is batched onto one animation frame: without this, a continuous
+// resize runs sizeRail() once per event and its forced reflows read like a freeze right at
+// the toolbar wrap boundary, where every pass also re-wraps the controls.
+let resizeFrame = 0;
+function flushResize() {
+  resizeFrame = 0;
   // Even in 'full' the field's on-screen right edge moves with the window aspect, so the
   // rail/dock chrome re-measures on every resize.
   invalidateLayout();
@@ -2598,6 +2685,12 @@ window.addEventListener('resize', () => {
   // even though not a single byte of the play changed.
   renderRail();
   renderNameOverlay();
+}
+window.addEventListener('resize', () => {
+  closeDefMenu();
+  closeBarMenu();
+  closeResetMenu();
+  if (!resizeFrame) resizeFrame = requestAnimationFrame(flushResize);
 });
 
 /** Clamp a timed track to `duration`, keeping the last key when two collapse onto one time. */
@@ -2898,6 +2991,9 @@ function applyStretch(clientX) {
   if (s0.kind === 'player') {
     if (s0.crop) applyGroupCrop(s0.cropBase, t1);
     else setGroupSpan(s0, t0, t1);
+    // Re-timing a gesture moves where its players stand at each instant, so a pass whose
+    // catch falls inside it must re-aim at the new catch position.
+    resyncThrows(new Set(s0.tracks.map((tr) => tr.e.id)));
   } else {
     setThrowSpan(s0, t0, t1);
   }
