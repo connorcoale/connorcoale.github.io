@@ -65,14 +65,22 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
  * last — the same reading the file is written with, so playback never invents a path.
  */
 function lerpStops(stops, t) {
-  if (!stops.length) return null;
+  const n = stops.length;
+  if (!n) return null;
   if (t <= stops[0][0]) return [stops[0][1], stops[0][2]];
-  const last = stops[stops.length - 1];
+  const last = stops[n - 1];
   if (t >= last[0]) return [last[1], last[2]];
-  let i = 0;
-  while (i < stops.length - 1 && stops[i + 1][0] <= t) i += 1;
-  const a = stops[i];
-  const b = stops[i + 1];
+  // Binary search for the last stop whose time is <= t (guaranteed to exist because
+  // t < last[0]); the segment runs from it to the next stop.
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (stops[mid][0] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  const a = stops[lo];
+  const b = stops[lo + 1];
   const span = b[0] - a[0];
   const u = span > 0 ? (t - a[0]) / span : 1;
   return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
@@ -210,30 +218,57 @@ function nextGroup(play) {
 }
 
 /**
+ * Precomputed pose inputs for one play. Building this once per model revision lets the
+ * per-frame `poseAt` avoid re-sorting waypoints and re-deriving catches/throws every call.
+ * `poseAt(play, t)` still works without one (it builds a throwaway index), so the public
+ * API and the tests are unchanged.
+ */
+function makePoseIndex(play) {
+  const caught = caughtAt(play);
+  const entities = [];
+  for (const e of (play && play.entities) || []) {
+    entities.push({
+      id: e.id,
+      team: e.team,
+      facing: e.facing || 0,
+      start: e.start,
+      stops: withStart(e.start, e.waypoints),
+    });
+  }
+  const disc = (play && play.disc) || { states: [], flight: [] };
+  return {
+    duration: isNum(play && play.duration) ? play.duration : 0,
+    field: play.field,
+    caught,
+    entities,
+    states: [...(disc.states || [])],
+    flight: withStart(null, disc.flight),
+  };
+}
+
+/**
  * The whole field at time `t`: every player's position and the disc's owner and position.
  * This is the one place that reads the timeline, so the canvas, the file and the tests
  * cannot drift apart. View state (marker scale, zoom) is deliberately absent: the disc's
  * tangent offset from its holder's rim is a drawing concern, not a play fact.
  */
-function poseAt(play, t) {
-  const duration = isNum(play && play.duration) ? play.duration : 0;
-  const time = clamp(isNum(t) ? t : 0, 0, duration);
+function poseAt(play, t, index) {
+  const idx = index || makePoseIndex(play);
+  const time = clamp(isNum(t) ? t : 0, 0, idx.duration);
   const where = new Map();
   const entities = [];
   // A receiver's clock stops at the catch: the throw ends their track, so the pose holds
   // there instead of carrying on to keyframes that are no longer part of the play.
-  const caught = caughtAt(play);
-  for (const e of play.entities) {
-    const stop = caught.get(e.id);
+  for (const e of idx.entities) {
+    const stop = idx.caught.get(e.id);
     const local = stop === undefined ? time : Math.min(time, stop);
-    const p = lerpStops(withStart(e.start, e.waypoints), local) || e.start;
+    const p = lerpStops(e.stops, local) || e.start;
     where.set(e.id, p);
-    entities.push({ id: e.id, team: e.team, x: p[0], y: p[1], facing: e.facing || 0 });
+    entities.push({ id: e.id, team: e.team, x: p[0], y: p[1], facing: e.facing });
   }
 
-  const disc = play.disc || { states: [], flight: [] };
   let holder = null;
-  for (const [st, who] of disc.states || []) {
+  for (const [st, who] of idx.states) {
     if (st > time) break;
     // A state that names nobody is a release; it clears the owner, it does not skip.
     holder = who && where.has(who) ? who : null;
@@ -242,8 +277,8 @@ function poseAt(play, t) {
     const [x, y] = where.get(holder);
     return { time, entities, disc: { holder, x, y } };
   }
-  const flight = lerpStops(withStart(null, disc.flight), time);
-  const fallback = [play.field.length / 2, play.field.width / 2];
+  const flight = lerpStops(idx.flight, time);
+  const fallback = [idx.field.length / 2, idx.field.width / 2];
   const [x, y] = flight || fallback;
   return { time, entities, disc: { holder: null, x, y } };
 }
@@ -648,7 +683,9 @@ function validate(data) {
     LIMITS,
     GltError,
     createPlay,
+    lerpStops,
     poseAt,
+    makePoseIndex,
     throwsIn,
     caughtAt,
     trackGroups,

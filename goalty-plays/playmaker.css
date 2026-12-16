@@ -348,7 +348,7 @@ body {
   /* Nine lanes at 2.5x their original depth (0.82rem -> 2.05rem of trough): a bar is now
      tall enough to read at a glance and to grab, which is what a track is for. */
   --row: 2.25rem;
-  --thumb: 0.62rem;
+  --thumb: 1.24rem;
   position: absolute;
   top: 3.6rem;
   right: 0.5rem;

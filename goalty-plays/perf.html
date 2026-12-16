@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Goalty Playmaker · performance regression</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    body {
+      margin: 0;
+      padding: 2rem;
+      max-width: 56rem;
+      margin-inline: auto;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.4rem; }
+    p.note { color: #64748b; max-width: 44rem; }
+    button {
+      font: inherit;
+      padding: 0.5rem 1rem;
+      border-radius: 0.4rem;
+      cursor: pointer;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-top: 1.5rem;
+      display: none;
+    }
+    table.visible { display: table; }
+    th, td {
+      text-align: left;
+      padding: 0.4rem 0.6rem;
+      border-bottom: 1px solid #e2e8f0;
+      font-variant-numeric: tabular-nums;
+    }
+    th { color: #64748b; font-weight: 600; }
+    td.num { text-align: right; }
+    .fast { color: #15803d; }
+    .warn { color: #b45309; }
+  </style>
+</head>
+<body>
+  <h1>Goalty Playmaker performance</h1>
+  <p class="note">
+    Measures the hot paths the editor depends on: the precomputed pose index
+    (<code>makePoseIndex</code> + <code>poseAt(play, t, index)</code>), the GIF palette
+    LUT, and LZW compression. Nothing here is asserted — run it, then compare the numbers
+    to a known-good baseline to spot a regression.
+  </p>
+  <button id="run">Run benchmarks</button>
+  <table id="results">
+    <thead>
+      <tr><th>Benchmark</th><th class="num">Result</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <!-- Same classic scripts the app loads, in dependency order. -->
+  <script defer src="field.js"></script>
+  <script defer src="format.js"></script>
+  <script defer src="gif.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      var btn = document.getElementById('run');
+      var table = document.getElementById('results');
+      var rows = document.getElementById('rows');
+
+      var F = window.Goalty.format;
+      var G = window.Goalty.gif;
+
+      var PALETTE = [
+        [15, 23, 42],
+        [255, 255, 255],
+        [29, 78, 216],
+        [219, 234, 254],
+        [30, 58, 138],
+        [185, 28, 28],
+        [254, 226, 226],
+        [127, 29, 29],
+      ];
+
+      function addRow(name, value, good) {
+        var tr = document.createElement('tr');
+        var tdName = document.createElement('td');
+        var tdVal = document.createElement('td');
+        tdName.textContent = name;
+        tdVal.textContent = value;
+        tdVal.className = 'num' + (good ? ' fast' : '');
+        tr.appendChild(tdName);
+        tr.appendChild(tdVal);
+        rows.appendChild(tr);
+      }
+
+      function buildPlay() {
+        var play = F.createPlay('bench');
+        var dur = play.duration;
+        play.entities.forEach(function (e, ei) {
+          var keys = [];
+          for (var i = 1; i <= 200; i += 1) {
+            var t = (dur * i) / 201;
+            keys.push([
+              Math.round(t * 100) / 100,
+              e.start[0] + Math.sin(i + ei) * 2,
+              e.start[1] + Math.cos(i + ei) * 2,
+            ]);
+          }
+          e.waypoints = keys;
+        });
+        return play;
+      }
+
+      function buildFrame(w, h) {
+        var n = w * h;
+        var data = new Uint8ClampedArray(n * 4);
+        var seed = 7;
+        for (var i = 0; i < n; i += 1) {
+          seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+          var c = PALETTE[seed % PALETTE.length];
+          data[i * 4] = c[0];
+          data[i * 4 + 1] = c[1];
+          data[i * 4 + 2] = c[2];
+          data[i * 4 + 3] = 255;
+        }
+        return data;
+      }
+
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        rows.textContent = '';
+        table.classList.remove('visible');
+
+        // Let the browser paint the "running" state before the synchronous work.
+        setTimeout(function () {
+          var play = buildPlay();
+          var N = 2000;
+          var sink = 0;
+          var t0;
+          var i;
+
+          // poseAt with a throwaway index (the public 2-arg call).
+          t0 = performance.now();
+          for (i = 0; i < N; i += 1) {
+            sink += F.poseAt(play, (i % 300) / 10).disc.x;
+          }
+          var freshMs = performance.now() - t0;
+
+          // One-time index build, then the cached 3-arg call.
+          t0 = performance.now();
+          var idx = F.makePoseIndex(play);
+          var buildMs = performance.now() - t0;
+
+          t0 = performance.now();
+          for (i = 0; i < N; i += 1) {
+            sink += F.poseAt(play, (i % 300) / 10, idx).disc.x;
+          }
+          var cachedMs = performance.now() - t0;
+
+          // GIF palette map: typed-array LUT vs the legacy Map cache.
+          var w = 1440;
+          var h = 1440;
+          var frame = buildFrame(w, h);
+          var lut = new Int16Array(32768).fill(-1);
+          var map = new Map();
+          var reps = 3;
+
+          t0 = performance.now();
+          for (i = 0; i < reps; i += 1) G.mapFrame(frame, w, h, PALETTE, lut);
+          var lutMs = (performance.now() - t0) / reps;
+
+          t0 = performance.now();
+          for (i = 0; i < reps; i += 1) G.mapFrame(frame, w, h, PALETTE, map);
+          var mapMs = (performance.now() - t0) / reps;
+
+          // LZW encode of one full frame (the dictionary is a typed array now).
+          var indices = G.mapFrame(frame, w, h, PALETTE, lut);
+          var writer = G.createWriter(w, h, PALETTE);
+          t0 = performance.now();
+          writer.addFrame(indices, 4);
+          var lzwMs = performance.now() - t0;
+
+          addRow('poseAt × ' + N + ' (fresh index each call)', freshMs.toFixed(1) + ' ms');
+          addRow('makePoseIndex (one build)', buildMs.toFixed(2) + ' ms');
+          addRow('poseAt × ' + N + ' (cached index)', cachedMs.toFixed(1) + ' ms', cachedMs < freshMs);
+          addRow('mapFrame 1440×1440 (LUT, per frame)', lutMs.toFixed(1) + ' ms');
+          addRow('mapFrame 1440×1440 (Map, per frame)', mapMs.toFixed(1) + ' ms');
+          addRow('LZW addFrame 1440×1440', lzwMs.toFixed(1) + ' ms');
+
+          table.classList.add('visible');
+          btn.disabled = false;
+          void sink;
+        }, 30);
+      });
+    });
+  </script>
+</body>
+</html>

@@ -24,6 +24,7 @@
     'test/path.test.js',
     'test/throws.test.js',
     'test/gif.test.js',
+    'test/perf.test.js',
     'test/scene.test.js',
   ];
 

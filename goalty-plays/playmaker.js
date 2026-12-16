@@ -21,14 +21,13 @@
 
   const G = (global.Goalty = global.Goalty || {});
   const { betweenPoint, clampToField, layoutForField } = G.field;
-  const { LIMITS, createPlay, nextGroup, poseAt, trackGroups, caughtAt } = G.format;
+  const { LIMITS, createPlay, nextGroup } = G.format;
   const { trackKeys } = G.path;
   const {
     MARKER,
     TEAM,
     discMarkup,
     entityMarkup,
-    esc,
     fieldMarkup,
     goalViewBox,
     clearViewBox,
@@ -36,7 +35,6 @@
     sceneTransform,
     viewBoxFor,
   } = G.scene;
-  const GIF = G.gif;
 
   const NS = 'http://www.w3.org/2000/svg';
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -72,7 +70,6 @@ const tinyGuard = document.getElementById('tinyGuard');
 /** Slider bounds for player size, and the default. */
 const SCALE_MIN = 0.3;
 const SCALE_MAX = 1;
-const SCALE_STEP = 0.05;
 const SCALE_DEFAULT = 0.7;
 const modeSwitch = document.getElementById('modeSwitch');
 const zoomSwitch = document.getElementById('zoomSwitch');
@@ -208,8 +205,58 @@ let hoverId = null;
 const layout = () => layoutForField(state.play.field);
 const byId = (id) => state.play.entities.find((e) => e.id === id) || null;
 const holderId = () => (state.play.disc.states.length ? state.play.disc.states[0][1] : null);
-/** Who has the disc at a given moment — the thrower, when a throw is being drawn. */
-const holderAt = (t) => poseAt(state.play, t).disc.holder;
+
+/* ------------------------------------------------------------- model cache */
+/**
+ * Everything derived from `state.play` (the pose index, track groups, throws, catches) is
+ * pure, so it is cached per revision. The play object is mutated in many small places;
+ * every one of them must go through `edit()` (or `bump()`) so the cache is dropped the
+ * moment the model changes. The per-frame `poseAt` then stays a binary search over
+ * pre-sorted stops, not a re-sort of the whole timeline.
+ */
+let modelRev = 0;
+let cachedRev = -1;
+let cachedIndex = null;
+let cachedGroups = null;
+let cachedThrows = null;
+let cachedCaught = null;
+
+/** Invalidate everything derived from `state.play` after an in-place mutation. */
+function bump() {
+  modelRev += 1;
+}
+
+/** Run an in-place mutation of `state.play`, then invalidate the derived caches. */
+function edit(fn) {
+  const out = fn(state.play);
+  bump();
+  return out;
+}
+
+/** Rebuild the derived caches when the model has moved on. */
+function ensureModel() {
+  if (cachedRev === modelRev) return;
+  cachedIndex = G.format.makePoseIndex(state.play);
+  cachedGroups = G.format.trackGroups(state.play);
+  cachedThrows = G.format.throwsIn(state.play);
+  cachedCaught = G.format.caughtAt(state.play);
+  cachedRev = modelRev;
+}
+
+/** `poseAt`, but reusing the cached pose index for `state.play` (the per-frame hot path). */
+const poseAt = (play, t) =>
+  play === state.play
+    ? G.format.poseAt(play, t, (ensureModel(), cachedIndex))
+    : G.format.poseAt(play, t);
+
+const trackGroups = (play) =>
+  play === state.play ? (ensureModel(), cachedGroups) : G.format.trackGroups(play);
+
+const caughtAt = (play) =>
+  play === state.play ? (ensureModel(), cachedCaught) : G.format.caughtAt(play);
+
+const throwsIn = (play) =>
+  play === state.play ? (ensureModel(), cachedThrows) : G.format.throwsIn(play);
 
 /* ------------------------------------------------------------------ render */
 
@@ -248,6 +295,9 @@ function renderField() {
   board.setAttribute('aria-label', `Goaltimate field, ${l.name}, ${r2(l.length)} by ${r2(l.width)} yards`);
   scene.setAttribute('transform', sceneTransform(l, ROTATE));
   fieldLayer.innerHTML = fieldMarkup(l, { rotate: ROTATE });
+  // The viewBox changed, so the field's on-screen right edge did too: the rail/dock chrome
+  // must re-measure.
+  invalidateLayout();
   renderNameOverlay();
 }
 
@@ -368,6 +418,25 @@ function updateHover(clientX, clientY) {
   }
 }
 
+/** Hover hit-testing is batched to one pass per frame; only the latest pointer wins. */
+let hoverFrame = 0;
+let pendingHover = null;
+
+function queueHover(clientX, clientY) {
+  pendingHover = [clientX, clientY];
+  if (!hoverFrame) hoverFrame = requestAnimationFrame(flushHover);
+}
+
+function flushHover() {
+  hoverFrame = 0;
+  const q = pendingHover;
+  pendingHover = null;
+  if (q) updateHover(q[0], q[1]);
+}
+
+const entityEls = new Map(); // id -> <g class="entity">, built once and reused
+let discEl = null; // the disc's <g>, built once and reused
+
 function renderEntities() {
   const seen = new Set();
   const pose = poseAt(state.play, state.time);
@@ -375,7 +444,7 @@ function renderEntities() {
     const e = byId(p.id);
     if (!e) continue;
     seen.add(e.id);
-    let g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
+    let g = entityEls.get(e.id);
     if (!g) {
       g = document.createElementNS(NS, 'g');
       g.setAttribute('class', 'entity');
@@ -383,65 +452,56 @@ function renderEntities() {
       g.setAttribute('tabindex', '0');
       g.setAttribute('role', 'button');
       entityLayer.appendChild(g);
+      entityEls.set(e.id, g);
     }
     if (g.dataset.team !== e.team || g.dataset.label !== e.label) {
       g.dataset.team = e.team;
       g.dataset.label = e.label;
       g.innerHTML = entityMarkup(e);
+      g._tag = g.querySelector('.tag');
     }
     g.setAttribute('aria-label', `${TEAM[e.team].name} ${e.label}`);
     applyEntityTransform(g, { start: [p.x, p.y], facing: p.facing });
   }
-  for (const g of [...entityLayer.children]) {
-    if (!seen.has(g.dataset.id)) g.remove();
+  for (const [id, g] of entityEls) {
+    if (!seen.has(id)) {
+      g.remove();
+      entityEls.delete(id);
+    }
   }
   markSelection();
 }
 
 function applyEntityTransform(g, e) {
   g.setAttribute('transform', `translate(${r2(e.start[0])} ${r2(e.start[1])}) scale(${state.scale})`);
-  const tag = g.querySelector('.tag');
+  // The tag transform never changes after creation (ROTATE is a constant), so cache it
+  // rather than querying the subtree every move.
+  let tag = g._tag;
+  if (tag === undefined) {
+    tag = g.querySelector('.tag');
+    g._tag = tag;
+  }
   if (tag) tag.setAttribute('transform', ROTATE ? 'rotate(-90)' : '');
 }
 
 function renderDisc() {
-  let g = discLayer.querySelector('.disc-group');
-  if (!g) {
-    g = document.createElementNS(NS, 'g');
-    g.setAttribute('class', 'disc-group');
-    g.setAttribute('data-id', 'disc');
-    g.setAttribute('tabindex', '0');
-    g.setAttribute('role', 'button');
-    g.setAttribute('aria-label', 'Disc');
-    g.innerHTML = discMarkup();
-    discLayer.appendChild(g);
+  if (!discEl) {
+    discEl = document.createElementNS(NS, 'g');
+    discEl.setAttribute('class', 'disc-group');
+    discEl.setAttribute('data-id', 'disc');
+    discEl.setAttribute('tabindex', '0');
+    discEl.setAttribute('role', 'button');
+    discEl.setAttribute('aria-label', 'Disc');
+    discEl.innerHTML = discMarkup();
+    discLayer.appendChild(discEl);
   }
   // The pose puts the disc at its holder's centre; drawing it tangent to the rim is a
   // view concern, so the offset is added in drawnPose() and nowhere else.
   const drawn = drawnPose();
   const at = ghostDisc || drawn.disc;
-  g.setAttribute('transform', `translate(${r2(at[0])} ${r2(at[1])})`);
-  g.classList.toggle('is-held', !!drawn.holder && !ghostDisc);
-  g.classList.toggle('is-ghost', !!ghostDisc);
-}
-
-/**
- * Where the disc is drawn: on the holder's rim, or its resting point if loose.
- * `facing` points at wherever the disc was released, so a held disc sits tangent to the
- * player's circle, on the side closest to that spot.
- */
-function discPosition() {
-  const owner = holderId();
-  const e = owner ? byId(owner) : null;
-  if (e) {
-    const rad = ((e.facing || 0) * Math.PI) / 180;
-    // Tangent: one player radius plus one disc radius from the centre.
-    const d = MARKER.radius * state.scale + MARKER.disc;
-    return [e.start[0] + Math.cos(rad) * d, e.start[1] + Math.sin(rad) * d];
-  }
-  const fl = state.play.disc.flight;
-  if (fl.length) return [fl[0][1], fl[0][2]];
-  return [state.play.field.length / 2, state.play.field.width / 2];
+  discEl.setAttribute('transform', `translate(${r2(at[0])} ${r2(at[1])})`);
+  discEl.classList.toggle('is-held', !!drawn.holder && !ghostDisc);
+  discEl.classList.toggle('is-ghost', !!ghostDisc);
 }
 
 /**
@@ -469,11 +529,10 @@ function drawnPose() {
 }
 
 function markSelection() {
-  for (const g of entityLayer.children) {
-    g.classList.toggle('is-selected', g.dataset.id === state.selected);
+  for (const [id, g] of entityEls) {
+    g.classList.toggle('is-selected', id === state.selected);
   }
-  const d = discLayer.querySelector('.disc-group');
-  if (d) d.classList.toggle('is-selected', state.selected === 'disc');
+  if (discEl) discEl.classList.toggle('is-selected', state.selected === 'disc');
 }
 
 /* --------------------------------------------------------------- selection */
@@ -481,19 +540,19 @@ function markSelection() {
 function setSelected(id) {
   state.selected = id;
   markSelection();
+  renderRailSelection();
   updateStatus();
 }
 
-function syncControls() {
-  sizeRange.value = String(state.scale);
-  // The slider's own number, in the slider's own units: "1.4x" answers "how big is that?"
-  // without the reader having to drag it to the end and infer the range.
-  sizeValue.textContent = `${state.scale.toFixed(2)}\u00d7`;
+/** The clock readout and scrub position, the only control state a playhead move changes. */
+function renderClock() {
   scrub.max = String(state.play.duration);
   scrub.value = String(state.time);
   timeLabel.textContent = `${state.time.toFixed(1)} / ${state.play.duration.toFixed(1)} s`;
-  // The button is an icon, so the words live in the label, not in the box: a glyph cannot be
-  // read by a screen reader, and "Play" is also the tooltip the pointer gets.
+}
+
+/** The transport button's word and pressed state, in one place. */
+function renderPlayBtn() {
   const playWord = state.playing ? 'Pause' : 'Play';
   playBtn.setAttribute('aria-label', playWord);
   playBtn.title = playWord;
@@ -501,6 +560,15 @@ function syncControls() {
   // Setup is a frozen t = 0 pose: there is nothing to play, so the transport is disabled
   // and the rail reads against the still frame.
   playBtn.disabled = state.mode !== 'build';
+}
+
+function syncControls() {
+  sizeRange.value = String(state.scale);
+  // The slider's own number, in the slider's own units: "1.4x" answers "how big is that?"
+  // without the reader having to drag it to the end and infer the range.
+  sizeValue.textContent = `${state.scale.toFixed(2)}\u00d7`;
+  renderClock();
+  renderPlayBtn();
   // Two-position switches: both halves stay on screen and the pressed one is the state, so
   // nothing has to be decoded from a word that names the opposite of what is showing.
   for (const seg of zoomSegs) {
@@ -584,6 +652,11 @@ function buildRailRows() {
     railRows.appendChild(row);
   }
   railRows.dataset.rows = rowIds().join(',');
+  // Lanes were just emptied, so the bars they held are gone: force a rebuild and drop the
+  // now-detached element cache.
+  railRows.dataset.bars = '';
+  committedBars.clear();
+  railLane = railRows.querySelector('.track-lane') || null;
 }
 
 /**
@@ -749,10 +822,37 @@ function sizeRail() {
   const room = Math.round(dock2.top - top - 10);
   rail.style.maxHeight = dock2.height ? `${Math.max(140, room)}px` : '';
   rail.classList.toggle('is-tight', dock2.height > 0 && room < rail.scrollHeight);
+  layoutDirty = false;
+}
+
+function barLabel(spec) {
+  if (spec.kind === 'throw') {
+    const say = `Throw ${label(spec.from)} to ${label(spec.to)}`;
+    return {
+      title: `${say} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag the ends to stretch it, hold Option to crop`,
+      aria: `${say}, from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
+    };
+  }
+  const meta = laneMeta(spec.id);
+  return {
+    title: `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag to move, drag an end to stretch, hold Option to crop, click to jump here`,
+    aria: `${meta.name}, animation from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
+  };
+}
+
+/** Put a bar's geometry and numeric bounds in place; the reusable part of a bar draw. */
+function setBarBounds(bar, spec, scale) {
+  bar.dataset.t0 = String(spec.t0);
+  bar.dataset.t1 = String(spec.t1);
+  // Numeric copies for the per-frame hot path (renderRailTime), so it never re-parses the
+  // dataset strings.
+  bar._t0 = spec.t0;
+  bar._t1 = spec.t1;
+  bar.style.left = `${(spec.t0 / scale) * 100}%`;
+  bar.style.width = `${Math.max(0, (spec.t1 - spec.t0) / scale) * 100}%`;
 }
 
 function barFor(spec, scale) {
-  const meta = laneMeta(spec.id);
   const isThrow = spec.kind === 'throw';
   const bar = document.createElement(spec.provisional ? 'span' : 'button');
   bar.className = spec.provisional ? 'bar is-provisional' : isThrow ? 'bar is-throw' : 'bar';
@@ -760,33 +860,55 @@ function barFor(spec, scale) {
     bar.type = 'button';
     bar.dataset.group = String(spec.group);
     bar.dataset.id = spec.id;
-    if (isThrow) {
-      bar.dataset.throw = String(spec.index);
-      const say = `Throw ${label(spec.from)} to ${label(spec.to)}`;
-      bar.title = `${say} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag the ends to stretch it, hold Option to crop`;
-      bar.setAttribute('aria-label', `${say}, from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`);
-    } else {
-      bar.title = `${meta.name} · ${spec.t0.toFixed(1)}–${spec.t1.toFixed(1)} s — drag to move, drag an end to stretch, hold Option to crop, click to jump here`;
-      bar.setAttribute(
-        'aria-label',
-        `${meta.name}, animation from ${spec.t0.toFixed(1)} to ${spec.t1.toFixed(1)} seconds`,
-      );
-    }
+    if (isThrow) bar.dataset.throw = String(spec.index);
+    const { title, aria } = barLabel(spec);
+    bar.title = title;
+    bar.setAttribute('aria-label', aria);
   }
-  bar.dataset.t0 = String(spec.t0);
-  bar.dataset.t1 = String(spec.t1);
-  bar.style.left = `${(spec.t0 / scale) * 100}%`;
-  bar.style.width = `${Math.max(0, (spec.t1 - spec.t0) / scale) * 100}%`;
+  setBarBounds(bar, spec, scale);
   return bar;
 }
 
 let railScale = 0;
+/** True when the rail/chrome geometry needs re-measuring (resize, zoom, first layout). */
+let layoutDirty = true;
+/**
+ * Committed (non-provisional) bars keyed by "group:id:kind", so the per-frame time pass
+ * iterates values directly and rebuilds can reconcile bars in place instead of recreating
+ * the lane markup.
+ */
+const committedBars = new Map();
+/** The first track lane (the disc's), measured for the gridline and the playhead. */
+let railLane = null;
+/** Cached lane geometry, measured in renderRailData and reused per frame by renderRailTime. */
+let railHeadBase = 0;
+let railLaneWidth = 0;
+/** The lane's left edge in viewport coordinates, cached for pointer → time mapping. */
+let railLaneLeft = 0;
+/** Inverse screen CTM, cached so pointer → field mapping avoids getScreenCTM per event. */
+let inverseCtm = null;
+
+/** Mark the chrome geometry as needing a re-measure on the next rail render. */
+function invalidateLayout() {
+  layoutDirty = true;
+  inverseCtm = null; // the scene transform may change, so the pointer mapping must re-measure
+}
 
 function renderRail() {
   const ids = rowIds();
   if (railRows.dataset.rows !== ids.join(',')) buildRailRows();
-  sizeRail();
+  // sizeRail() forces synchronous layout; it belongs on model/layout changes only, never in
+  // the per-frame path.
+  if (layoutDirty) sizeRail();
+  renderRailData();
+  renderRailTime();
+}
 
+/**
+ * Rebuild the bars and grid from the model. Runs only when the play's gestures, duration,
+ * selection or chrome geometry change — never on a plain playhead move.
+ */
+function renderRailData() {
   const groups = trackGroups(state.play);
   // A recording that runs past the end of the play extends the play; the scale grows with it
   // so the bar you are drawing stays on screen instead of pinning to the right edge.
@@ -802,18 +924,34 @@ function renderRail() {
     bars.map((b) => `${b.g.group}:${b.run.id}:${b.run.kind || ''}:${b.run.t0}:${b.run.t1}`).join('|');
 
   if (railRows.dataset.bars !== stamp) {
-    for (const lane of railRows.querySelectorAll('.track-lane')) lane.textContent = '';
+    // Keyed reconciliation: a bar that still exists (same gesture, same object) is moved and
+    // resized in place; only what was added or removed touches the DOM. Iterating `bars` in
+    // sorted order and appending each bar re-orders the lane without recreating the elements.
+    const seen = new Set();
     for (const { g, run } of bars) {
+      const key = `${g.group}:${run.id}:${run.kind || ''}`;
       const row = railRows.querySelector(`.track-row[data-id="${run.id}"]`);
       if (!row) continue;
-      row
-        .querySelector('.track-lane')
-        .appendChild(
-          barFor(
-            { group: g.group, id: run.id, t0: run.t0, t1: run.t1, kind: run.kind, index: g.group < 0 ? -g.group - 1 : -1, from: run.from, to: run.to },
-            scale,
-          ),
-        );
+      const lane = row.querySelector('.track-lane');
+      const spec = { group: g.group, id: run.id, t0: run.t0, t1: run.t1, kind: run.kind, index: g.group < 0 ? -g.group - 1 : -1, from: run.from, to: run.to };
+      let bar = committedBars.get(key);
+      if (!bar) {
+        bar = barFor(spec, scale);
+        committedBars.set(key, bar);
+      } else {
+        setBarBounds(bar, spec, scale);
+        const { title, aria } = barLabel(spec);
+        bar.title = title;
+        bar.setAttribute('aria-label', aria);
+      }
+      lane.appendChild(bar);
+      seen.add(key);
+    }
+    for (const [key, bar] of committedBars) {
+      if (!seen.has(key)) {
+        bar.remove();
+        committedBars.delete(key);
+      }
     }
     railRows.dataset.bars = stamp;
   }
@@ -831,14 +969,15 @@ function renderRail() {
   // The catch ends the track: a receiver stands still from then on, so whatever was drawn
   // after the catch is dead. It stays in the file (nothing is destroyed) but it is drawn as
   // dead — grey, and hatched from the catch mark where a bar straddles it.
-  const caught = G.format.caughtAt(state.play);
-  for (const bar of railRows.querySelectorAll('.bar:not(.is-provisional):not(.is-throw)')) {
+  const caught = caughtAt(state.play);
+  for (const bar of committedBars.values()) {
+    if (bar.classList.contains('is-throw')) continue;
     const cut = caught.get(bar.dataset.id);
     bar.classList.remove('is-dead', 'is-cut');
     bar.style.removeProperty('--cut');
     if (cut === undefined) continue;
-    const t0 = Number(bar.dataset.t0);
-    const t1 = Number(bar.dataset.t1);
+    const t0 = bar._t0;
+    const t1 = bar._t1;
     if (t0 >= cut - 1e-9) {
       bar.classList.add('is-dead');
     } else if (t1 > cut + 1e-9) {
@@ -847,25 +986,43 @@ function renderRail() {
     }
   }
 
-  // Everything that is happening at the playhead is lit; the rest dims.
-  for (const bar of railRows.querySelectorAll('.bar:not(.is-provisional)')) {
-    const t0 = Number(bar.dataset.t0);
-    const t1 = Number(bar.dataset.t1);
-    bar.classList.toggle('is-live', state.time >= t0 - 1e-9 && state.time <= t1 + 1e-9);
-  }
-  for (const row of railRows.querySelectorAll('.track-row')) {
-    row.classList.toggle('is-selected', row.dataset.id === state.selected);
-  }
+  renderRailSelection();
 
-  const lane = railRows.querySelector('.track-lane');
+  const lane = railLane || railRows.querySelector('.track-lane');
   if (lane) {
-    // The playhead is the play's, never the recording's: it stays where the track starts.
-    railHead.style.left = `${lane.offsetLeft + lane.offsetWidth * Math.min(1, state.time / scale)}px`;
     // One gridline per second, measured rather than guessed: a lane is a percentage wide,
     // so the pixel width of a second only exists after layout.
     railRows.style.setProperty('--sec', `${lane.offsetWidth / scale}px`);
+    // Cache the measured lane geometry so the per-frame playhead pass performs zero layout
+    // reads. Re-measured here on resize/zoom (the only times these can change).
+    railHeadBase = lane.offsetLeft;
+    railLaneWidth = lane.offsetWidth;
+    railLaneLeft = lane.getBoundingClientRect().left;
   }
   if (hoverBar && !hoverBar.isConnected) hoverBar = null;
+}
+
+/**
+ * The playhead moving: update the clock line and the is-live highlight only. No layout
+ * reads, no DOM rebuilds, no model work — this is the per-frame hot path.
+ */
+function renderRailTime() {
+  const scale = railScale || state.play.duration || DURATION_MIN;
+  // The playhead is the play's, never the recording's: it stays where the track starts.
+  railHead.style.left = `${railHeadBase + railLaneWidth * Math.min(1, state.time / scale)}px`;
+  // Everything that is happening at the playhead is lit; the rest dims.
+  for (const bar of committedBars.values()) {
+    const t0 = bar._t0;
+    const t1 = bar._t1;
+    bar.classList.toggle('is-live', state.time >= t0 - 1e-9 && state.time <= t1 + 1e-9);
+  }
+}
+
+/** Highlight the selected lane only — selection changes do not need a full bar rebuild. */
+function renderRailSelection() {
+  for (const row of railRows.querySelectorAll('.track-row')) {
+    row.classList.toggle('is-selected', row.dataset.id === state.selected);
+  }
 }
 
 /**
@@ -958,7 +1115,7 @@ function aimTurned(from, target, by) {
 function orbiterAt(oPos, pair) {
   const floor = MARK_GAP;
   const gap = Math.hypot(pair.offset[0], pair.offset[1]);
-  let aim = orbitTarget();
+  let aim = pair.aim || orbitTarget();
   if (pair.swing) {
     const u = Math.min(1, Math.max(0, (pair.travel || 0) / SWING_YARDS));
     aim = aimTurned(oPos, aim, pair.swing.error * (1 - u));
@@ -1051,10 +1208,11 @@ function orbitSnap(id, key) {
   }
   const to = clampToField(layout(), landing, LIMITS.margin);
   const hadTrack = e.waypoints.length > 0;
-  shiftPlayer(e, to);
-  faceToward(e, oPos);
-  renderEntities();
-  markSelection();
+  edit(() => {
+    shiftPlayer(e, to);
+    faceToward(e, oPos);
+  });
+  renderEntities(); // markSelection() runs inside renderEntities()
   renderRail();
   renderHoverNotice();
   const off = Math.hypot(e.start[0] - oPos[0], e.start[1] - oPos[1]);
@@ -1130,12 +1288,6 @@ document.addEventListener('pointerdown', (evt) => {
   }
 });
 
-window.addEventListener('resize', () => {
-  closeDefMenu();
-  closeBarMenu();
-  closeResetMenu();
-});
-
 /** Right-click menu for one timeline animation: the only edit is removing it. */
 let barMenuTarget = null;
 
@@ -1185,7 +1337,7 @@ function deleteGroup(play, group) {
 
 /** Drop a throw's release/catch states and its flight keys, leaving the disc in hand at 0. */
 function deleteThrow(play, index) {
-  const th = G.format.throwsIn(play)[index];
+  const th = throwsIn(play)[index];
   if (!th) return null;
   const disc = play.disc;
   const limits = throwLimits(th.t0, th.t1, th.from, th.to);
@@ -1204,9 +1356,9 @@ function deleteBarTarget() {
   closeBarMenu();
   let name = null;
   if (target.throw) {
-    name = deleteThrow(state.play, -target.group - 1);
+    name = edit((play) => deleteThrow(play, -target.group - 1));
   } else {
-    name = deleteGroup(state.play, target.group);
+    name = edit((play) => deleteGroup(play, target.group));
   }
   if (!name) return;
   flash(`Deleted ${name}`);
@@ -1222,12 +1374,13 @@ railRows.addEventListener('contextmenu', (evt) => {
   openBarMenu(bar, evt.clientX, evt.clientY);
 });
 
-/** Move the playhead: the field redraws at that instant. */
+/** Move the playhead: the field redraws at that instant (fast path — no chrome layout). */
 function setTime(t) {
   state.time = Math.min(Math.max(Number(t) || 0, 0), state.play.duration);
   renderEntities();
   renderDisc();
-  syncControls();
+  renderClock();
+  renderRailTime();
 }
 
 let frame = 0;
@@ -1253,7 +1406,9 @@ function startPlaying() {
   if (state.time >= state.play.duration) setTime(0);
   state.playing = true;
   lastFrame = performance.now();
-  syncControls();
+  closeDefMenu();
+  closeBarMenu();
+  renderPlayBtn();
   frame = requestAnimationFrame(tick);
 }
 
@@ -1261,7 +1416,7 @@ function stopPlaying() {
   state.playing = false;
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
-  syncControls();
+  renderPlayBtn();
 }
 
 function updateStatus() {
@@ -1314,9 +1469,14 @@ function flash(msg) {
 /* ----------------------------------------------------------------- pointer */
 
 function toField(evt) {
-  const ctm = scene.getScreenCTM();
-  if (!ctm) return null;
-  const p = new DOMPoint(evt.clientX, evt.clientY).matrixTransform(ctm.inverse());
+  // getScreenCTM() can force layout, so cache its inverse until the scene transform changes
+  // (which only happens on field redraws and resizes, both of which call invalidateLayout).
+  if (!inverseCtm) {
+    const ctm = scene.getScreenCTM();
+    inverseCtm = ctm ? ctm.inverse() : null;
+  }
+  if (!inverseCtm) return null;
+  const p = new DOMPoint(evt.clientX, evt.clientY).matrixTransform(inverseCtm);
   return [p.x, p.y];
 }
 
@@ -1423,13 +1583,16 @@ function pressAt(clientX, clientY, slopYd, move, pairUp) {
     const mate = pairUp && e && e.team === 'O' ? nearestDefender(e, drawn.at) : null;
     if (mate) {
       const mp = drawn.at.get(mate.id) || mate.start;
+      const aim = orbitTarget();
       drag.pair = {
         id: mate.id,
         offset: [r2(mp[0] - cur[0]), r2(mp[1] - cur[1])],
         samples: [mp.slice()],
         // Where the mark starts relative to the line it is about to hold, and how far the
-        // attacker has carried it so far.
-        swing: { error: bearingError(cur, mp, orbitTarget()) },
+        // attacker has carried it so far. The aim is captured once: it only depends on the
+        // orbit mode and the disc position at the start, which a recording never moves.
+        swing: { error: bearingError(cur, mp, aim) },
+        aim,
         travel: 0,
       };
     }
@@ -1602,14 +1765,14 @@ function moveTo(clientX, clientY) {
     // draw is only a buffer until the release. What you see move is the preview.
     const e = byId(drag.id);
     if (!e) return false;
-    const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
+    const g = entityEls.get(e.id);
     if (g) applyEntityTransform(g, { start: target, facing: e.facing });
     noteRecordSample(target);
     if (drag.pair) {
       const mate = byId(drag.pair.id);
       if (mate) {
         const mp = drag.pair.samples[drag.pair.samples.length - 1];
-        const mg = entityLayer.querySelector(`[data-id="${cssId(mate.id)}"]`);
+        const mg = entityEls.get(mate.id);
         if (mg) applyEntityTransform(mg, { start: mp, facing: mate.facing });
         drawPreview(drag.pair.id, drag.pair.samples);
       }
@@ -1634,8 +1797,8 @@ function moveTo(clientX, clientY) {
     const e = byId(drag.id);
     if (!e) return false;
     const hadTrack = e.waypoints.length > 0;
-    const pos = shiftPlayer(e, target);
-    const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
+    const pos = edit(() => shiftPlayer(e, target));
+    const g = entityEls.get(e.id);
     if (g) applyEntityTransform(g, e);
     if (hadTrack) {
       drag.deletedTrack = true;
@@ -1667,7 +1830,7 @@ board.addEventListener('pointermove', (evt) => {
     queueMove(evt.clientX, evt.clientY);
     evt.preventDefault();
   } else {
-    updateHover(evt.clientX, evt.clientY);
+    queueHover(evt.clientX, evt.clientY);
   }
   noteMenuTravel(evt.clientX, evt.clientY);
 });
@@ -1682,7 +1845,7 @@ board.addEventListener('mousedown', (evt) => {
 
 window.addEventListener('mousemove', (evt) => {
   if (drag) queueMove(evt.clientX, evt.clientY);
-  else updateHover(evt.clientX, evt.clientY);
+  else queueHover(evt.clientX, evt.clientY);
   noteMenuTravel(evt.clientX, evt.clientY);
 });
 
@@ -1776,28 +1939,32 @@ function commitRecord(finished) {
   const group = nextGroup(state.play);
   let added = 0;
   let replaced = 0;
-  for (const track of tracks) {
-    const e = byId(track.id);
-    if (!e || track.samples.length < 2) continue;
-    const kept = e.waypoints.filter((k) => k[0] < t0 - 1e-9 || k[0] > t1 + 1e-9);
-    replaced += e.waypoints.length - kept.length;
-    const room = Math.max(2, LIMITS.waypoints - kept.length);
-    const share = track.samples.length === clock.length ? clock : null;
-    const keys = trackKeys(track.samples, t0, duration, room, share);
-    if (keys.length < 2) continue;
-    // The first key carries the id of the gesture, so the rail can read the play back out
-    // of the keyframes instead of keeping a second list that could drift.
-    keys[0] = [keys[0][0], keys[0][1], keys[0][2], group];
-    e.waypoints = kept.concat(keys).sort((a, b) => a[0] - b[0]);
-    added += keys.length;
-  }
+  edit(() => {
+    for (const track of tracks) {
+      const e = byId(track.id);
+      if (!e || track.samples.length < 2) continue;
+      const kept = e.waypoints.filter((k) => k[0] < t0 - 1e-9 || k[0] > t1 + 1e-9);
+      replaced += e.waypoints.length - kept.length;
+      const room = Math.max(2, LIMITS.waypoints - kept.length);
+      const share = track.samples.length === clock.length ? clock : null;
+      const keys = trackKeys(track.samples, t0, duration, room, share);
+      if (keys.length < 2) continue;
+      // The first key carries the id of the gesture, so the rail can read the play back out
+      // of the keyframes instead of keeping a second list that could drift.
+      keys[0] = [keys[0][0], keys[0][1], keys[0][2], group];
+      e.waypoints = kept.concat(keys).sort((a, b) => a[0] - b[0]);
+      added += keys.length;
+    }
+  });
   if (!added) {
     flash('Nothing recorded — drag to draw a path');
     renderRail();
     return;
   }
   if (t1 > state.play.duration) {
-    state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
+    edit(() => {
+      state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
+    });
   }
   const names = tracks.map((t) => label(t.id)).join(' + ');
   flash(
@@ -1805,6 +1972,9 @@ function commitRecord(finished) {
       (replaced ? `, replacing ${replaced} keyframe${replaced === 1 ? '' : 's'}` : ''),
   );
   setTime(state.snapTo === 'end' ? t1 : t0);
+  // The model changed (new keyframes, possibly a longer duration), so the rail must be
+  // rebuilt — the light setTime() path only moves the playhead.
+  renderRail();
 }
 
 function endDrag(evt) {
@@ -1919,19 +2089,6 @@ board.addEventListener('lostpointercapture', () => {
   if (drag) endDrag({ pointerId: -1 });
 });
 
-function nearestEntity(p, maxDist) {
-  let best = null;
-  let bestD = Infinity;
-  for (const e of state.play.entities) {
-    const d = Math.hypot(p[0] - e.start[0], p[1] - e.start[1]);
-    if (d < bestD) {
-      bestD = d;
-      best = e;
-    }
-  }
-  return best && bestD <= maxDist ? best : null;
-}
-
 /* -------------------------------------------------------------------- disc */
 
 /**
@@ -1949,7 +2106,7 @@ function placeDiscStart(pos) {
     flash(`${label(state.play.disc.states[0][1])} throws first — clear the throws to move the disc`);
     return;
   }
-  assignDisc(near.id, pos);
+  edit(() => assignDisc(near.id, pos));
   renderDisc();
 }
 
@@ -2000,7 +2157,9 @@ function rimPoint(center, toward) {
 function commitThrow(from, to, t0, drop) {
   let t1 = r2(t0 + defaultThrowDuration(from, to, t0));
   if (t1 > state.play.duration) {
-    state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
+    edit(() => {
+      state.play.duration = Math.min(DURATION_MAX, Math.ceil(t1 * 10) / 10);
+    });
     t1 = r2(Math.min(t1, state.play.duration));
     if (t1 <= t0) {
       flash('No room left in the play for a throw');
@@ -2008,42 +2167,44 @@ function commitThrow(from, to, t0, drop) {
     }
   }
   const ends = throwEnds(from, to, t0, t1, drop);
-  const rec = byId(to);
-  if (rec) {
-    const catchPos = poseAt(state.play, t1).entities.find((e) => e.id === to);
-    if (catchPos) {
-      // Face the receiver at the plane of contact, so the held disc after the catch sits
-      // exactly where the flight ended, tangent to the marker.
-      const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
-      if (f !== null) rec.facing = f;
+  let inside = 0;
+  edit(() => {
+    const rec = byId(to);
+    if (rec) {
+      const catchPos = poseAt(state.play, t1).entities.find((e) => e.id === to);
+      if (catchPos) {
+        // Face the receiver at the plane of contact, so the held disc after the catch sits
+        // exactly where the flight ended, tangent to the marker.
+        const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
+        if (f !== null) rec.facing = f;
+      }
     }
-  }
-  const disc = state.play.disc;
-  // The release is a state that names nobody: that is what makes the disc airborne for the
-  // box instead of sitting in the thrower's hands until the catch. Anything already owned
-  // inside the window is replaced — the throw you just drew wins, and the flash says so.
-  const inside = disc.states.filter(([t]) => t > t0 + 1e-9 && t < t1 - 1e-9).length;
-  disc.states = disc.states
-    .filter(
-      ([t, who]) =>
-        t <= t0 - 1e-9 ||
-        t >= t1 + 1e-9 ||
-        // A throw from the very first frame keeps the hands it leaves from, so the play
-        // still opens with an owner — released at 0.0 rather than picked up at 0.0.
-        (Math.abs(t - t0) < 1e-9 && who === from),
-    )
-    .concat([[t0, null], [t1, to]])
-    .sort((a, b) => a[0] - b[0]);
-  disc.flight = disc.flight
-    .filter((f) => f[0] < t0 - 1e-9 || f[0] > t1 + 1e-9)
-    .concat(ends)
-    .sort((a, b) => a[0] - b[0]);
+    const disc = state.play.disc;
+    // The release is a state that names nobody: that is what makes the disc airborne for the
+    // box instead of sitting in the thrower's hands until the catch. Anything already owned
+    // inside the window is replaced — the throw you just drew wins, and the flash says so.
+    inside = disc.states.filter(([t]) => t > t0 + 1e-9 && t < t1 - 1e-9).length;
+    disc.states = disc.states
+      .filter(
+        ([t, who]) =>
+          t <= t0 - 1e-9 ||
+          t >= t1 + 1e-9 ||
+          // A throw from the very first frame keeps the hands it leaves from, so the play
+          // still opens with an owner — released at 0.0 rather than picked up at 0.0.
+          (Math.abs(t - t0) < 1e-9 && who === from),
+      )
+      .concat([[t0, null], [t1, to]])
+      .sort((a, b) => a[0] - b[0]);
+    disc.flight = disc.flight
+      .filter((f) => f[0] < t0 - 1e-9 || f[0] > t1 + 1e-9)
+      .concat(ends)
+      .sort((a, b) => a[0] - b[0]);
+  });
   flash(
     `Throw ${label(from)} → ${label(to)} · ${t0.toFixed(1)}–${t1.toFixed(1)} s` +
       (inside ? `, replacing ${inside} disc state${inside === 1 ? '' : 's'}` : ''),
   );
   renderAll();
-  renderRail();
 }
 
 /**
@@ -2093,6 +2254,7 @@ function setThrowSpan(th, t0, t1) {
   const states = disc.states;
   if (!states[th.i0] || !states[th.i1]) return;
   // The release state keeps naming nobody — that is what makes the disc airborne.
+  bump(); // the state times change next; drop the cached catches before reading the new pose
   states[th.i0] = [r2(t0), states[th.i0][1]];
   states[th.i1] = [r2(t1), th.to];
   const rec = byId(th.to);
@@ -2106,17 +2268,18 @@ function setThrowSpan(th, t0, t1) {
     ];
   }
   const ends = throwEnds(th.from, th.to, r2(t0), r2(t1), toward);
-  disc.flight = disc.flight
-    .filter((f) => f[0] < th.t0 - 1e-9 || f[0] > th.t1 + 1e-9)
-    .concat(ends)
-    .sort((a, b) => a[0] - b[0]);
-  th.t0 = r2(t0);
-  th.t1 = r2(t1);
-  if (rec && catchPos) {
-    const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
-    if (f !== null) rec.facing = f;
-  }
-  renderTimelineEdit();
+  edit(() => {
+    disc.flight = disc.flight
+      .filter((f) => f[0] < th.t0 - 1e-9 || f[0] > th.t1 + 1e-9)
+      .concat(ends)
+      .sort((a, b) => a[0] - b[0]);
+    th.t0 = r2(t0);
+    th.t1 = r2(t1);
+    if (rec && catchPos) {
+      const f = facingToward([catchPos.x, catchPos.y], [ends[1][1], ends[1][2]]);
+      if (f !== null) rec.facing = f;
+    }
+  });
 }
 
 /** The two ownership states that make up the throw starting at `t0`, and the ones either side. */
@@ -2140,11 +2303,19 @@ function throwLimits(t0, t1, from, to) {
 
 /** Where a pointer sits on the timeline, in seconds. */
 function timeAtClientX(clientX) {
-  const lane = railRows.querySelector('.track-lane');
-  if (!lane) return 0;
-  const box = lane.getBoundingClientRect();
+  // Geometry is measured in renderRailData; fall back to a live read only before the first
+  // render. This is called on every stretch/scrub, so it must not query the lane per event.
+  let left = railLaneLeft;
+  let width = railLaneWidth;
+  if (!width) {
+    const lane = railRows.querySelector('.track-lane');
+    if (!lane) return 0;
+    const box = lane.getBoundingClientRect();
+    left = box.left;
+    width = box.width;
+  }
   const scale = Math.max(0.1, state.play.duration);
-  const frac = Math.min(1, Math.max(0, (clientX - box.left) / (box.width || 1)));
+  const frac = Math.min(1, Math.max(0, (clientX - left) / (width || 1)));
   return frac * scale;
 }
 
@@ -2215,22 +2386,49 @@ function groupBounds(play, group) {
 function setGroupSpan(done, t0, t1) {
   const old = done.base1 - done.base0;
   const factor = old > 1e-9 ? (t1 - t0) / old : 1;
-  for (let n = 0; n < done.tracks.length; n++) {
-    const tr = done.tracks[n];
-    const keys = tr.e.waypoints;
-    for (let j = 0; j < tr.indices.length; j++) {
-      keys[tr.indices[j]][0] = r2(t0 + (tr.times[j] - done.base0) * factor);
+  edit(() => {
+    for (let n = 0; n < done.tracks.length; n++) {
+      const tr = done.tracks[n];
+      const keys = tr.e.waypoints;
+      for (let j = 0; j < tr.indices.length; j++) {
+        keys[tr.indices[j]][0] = r2(t0 + (tr.times[j] - done.base0) * factor);
+      }
     }
-  }
-  renderTimelineEdit();
+  });
 }
 
-/** Repaint after a timeline drag without rebuilding the field markup every move. */
-function renderTimelineEdit() {
+/**
+ * Repaint after a timeline drag without rebuilding the whole rail: the model changed, so the
+ * field re-poses, but only the bars of the gesture being dragged are moved in place.
+ */
+function renderTimelineDrag(s0, t0, t1) {
   renderEntities();
   renderDisc();
-  renderRail();
+  const scale = railScale || state.play.duration || DURATION_MIN;
+  for (const bar of barsForGroup(s0.group)) {
+    const spec = {
+      id: bar.dataset.id,
+      t0,
+      t1,
+      kind: s0.kind === 'throw' ? 'throw' : undefined,
+      from: s0.from,
+      to: s0.to,
+    };
+    setBarBounds(bar, spec, scale);
+    const { title, aria } = barLabel(spec);
+    bar.title = title;
+    bar.setAttribute('aria-label', aria);
+  }
   updateStatus();
+}
+
+/** The committed bars of one gesture, found by their group stamp. */
+function barsForGroup(group) {
+  const out = [];
+  for (const bar of committedBars.values()) {
+    if (bar.dataset.group === String(group)) out.push(bar);
+  }
+  return out;
 }
 
 function endThrow(th, drop) {
@@ -2321,8 +2519,8 @@ function nudge(id, dx, dy) {
   const e = byId(id);
   if (!e) return;
   const hadTrack = e.waypoints.length > 0;
-  shiftPlayer(e, [e.start[0] + dx, e.start[1] + dy]);
-  const g = entityLayer.querySelector(`[data-id="${cssId(e.id)}"]`);
+  edit(() => shiftPlayer(e, [e.start[0] + dx, e.start[1] + dy]));
+  const g = entityEls.get(e.id);
   if (g) applyEntityTransform(g, e);
   if (hadTrack) {
     renderRail();
@@ -2359,8 +2557,8 @@ playBtn.addEventListener('click', () => {
 });
 
 scrub.addEventListener('input', () => {
-  // Read first: stopping re-syncs the controls, which writes the *old* time back into
-  // the slider the user is holding.
+  // Read first: the transport writes the *old* time back into the slider the user is
+  // holding, so the value is captured before anything re-syncs.
   const t = Number(scrub.value);
   stopPlaying();
   setTime(t);
@@ -2389,6 +2587,12 @@ zoomSwitch.addEventListener('click', (evt) => {
 });
 // Zoom is the only mode whose viewBox depends on the window, so it needs a re-measure.
 window.addEventListener('resize', () => {
+  closeDefMenu();
+  closeBarMenu();
+  closeResetMenu();
+  // Even in 'full' the field's on-screen right edge moves with the window aspect, so the
+  // rail/dock chrome re-measures on every resize.
+  invalidateLayout();
   if (state.zoom !== 'full') renderField();
   // The playhead and the second-grid are measured in pixels, so a resize invalidates them
   // even though not a single byte of the play changed.
@@ -2417,16 +2621,17 @@ function setDuration(raw) {
   const want = Number.isFinite(n) ? n : state.play.duration;
   const duration = r2(Math.min(DURATION_MAX, Math.max(DURATION_MIN, want)));
   const play = state.play;
-  play.duration = duration;
-  for (const e of play.entities) e.waypoints = clampTrackTimes(e.waypoints, duration);
-  play.disc.states = clampTrackTimes(play.disc.states, duration);
-  play.disc.flight = clampTrackTimes(play.disc.flight, duration);
+  edit(() => {
+    play.duration = duration;
+    for (const e of play.entities) e.waypoints = clampTrackTimes(e.waypoints, duration);
+    play.disc.states = clampTrackTimes(play.disc.states, duration);
+    play.disc.flight = clampTrackTimes(play.disc.flight, duration);
+  });
   if (state.time > duration) state.time = duration;
-  syncControls();
+  syncControls(); // already re-renders the rail against the new duration
   durationInput.value = duration.toFixed(1);
   renderEntities();
   renderDisc();
-  renderRail();
   updateStatus();
 }
 
@@ -2554,13 +2759,15 @@ function cropKeysAt(keys, t1) {
 }
 
 function applyGroupCrop(mem, t1) {
-  for (const tr of mem.tracks) {
-    const kept = cropKeysAt(tr.original, t1);
-    tr.e.waypoints = tr.prefix
-      .concat(kept, tr.suffix)
-      .map((k) => k.slice());
-    tr.current = kept;
-  }
+  edit(() => {
+    for (const tr of mem.tracks) {
+      const kept = cropKeysAt(tr.original, t1);
+      tr.e.waypoints = tr.prefix
+        .concat(kept, tr.suffix)
+        .map((k) => k.slice());
+      tr.current = kept;
+    }
+  });
 }
 
 railRows.addEventListener('pointerdown', (evt) => {
@@ -2573,12 +2780,13 @@ railRows.addEventListener('pointerdown', (evt) => {
   document.body.dataset.dragCursor = evt.altKey ? 'crop' : edge === 'whole' ? 'move' : 'stretch';
 
   if (bar.classList.contains('is-throw')) {
-    const th = G.format.throwsIn(state.play)[Number(bar.dataset.throw)];
+    const th = throwsIn(state.play)[Number(bar.dataset.throw)];
     if (!th) return;
     const limits = throwLimits(t0, t1, th.from, th.to);
     if (limits.i0 < 0 || limits.i1 < 0) return;
     stretch = {
       kind: 'throw',
+      group: Number(bar.dataset.group),
       i0: limits.i0,
       i1: limits.i1,
       t0,
@@ -2635,9 +2843,26 @@ railRows.addEventListener('pointerdown', (evt) => {
   };
 });
 
-window.addEventListener('pointermove', (evt) => {
+let stretchFrame = 0;
+let pendingStretchX = NaN;
+
+function queueStretch(clientX) {
+  pendingStretchX = clientX;
+  if (!stretchFrame) stretchFrame = requestAnimationFrame(flushStretch);
+}
+
+function flushStretch() {
+  stretchFrame = 0;
   if (!stretch) return;
-  const at = snapTime(timeAtClientX(evt.clientX));
+  const clientX = pendingStretchX;
+  pendingStretchX = NaN;
+  if (!Number.isFinite(clientX)) return;
+  applyStretch(clientX);
+}
+
+/** Compute the new span for one pointer position and apply it to the model and the rail. */
+function applyStretch(clientX) {
+  const at = snapTime(timeAtClientX(clientX));
   const s0 = stretch;
   let t0 = s0.start0;
   let t1 = s0.start1;
@@ -2671,21 +2896,24 @@ window.addEventListener('pointermove', (evt) => {
   s0.current1 = t1;
   s0.moved = true;
   if (s0.kind === 'player') {
-    if (s0.crop) {
-      applyGroupCrop(s0.cropBase, t1);
-      renderTimelineEdit();
-    } else {
-      setGroupSpan(s0, t0, t1);
-    }
+    if (s0.crop) applyGroupCrop(s0.cropBase, t1);
+    else setGroupSpan(s0, t0, t1);
   } else {
     setThrowSpan(s0, t0, t1);
   }
+  renderTimelineDrag(s0, t0, t1);
+}
+
+window.addEventListener('pointermove', (evt) => {
+  if (!stretch) return;
+  queueStretch(evt.clientX);
   evt.preventDefault();
 });
 
 window.addEventListener('pointerup', () => {
   delete document.body.dataset.dragCursor;
   if (!stretch) return;
+  flushStretch(); // the last move may still be waiting on a frame
   const done = stretch;
   stretch = null;
   stretchEnded = done.moved;
@@ -2701,6 +2929,7 @@ window.addEventListener('pointerup', () => {
 window.addEventListener('pointercancel', () => {
   delete document.body.dataset.dragCursor;
   if (!stretch) return;
+  flushStretch();
   const done = stretch;
   stretch = null;
   stretchEnded = done.moved;
@@ -2796,6 +3025,7 @@ resetYes.addEventListener('click', () => {
   closeResetMenu();
   stopPlaying();
   state.play = createPlay();
+  bump();
   state.selected = null;
   state.time = 0;
   state.mode = 'place';
@@ -2828,15 +3058,12 @@ helpBtn.addEventListener('click', () => {
 helpClose.addEventListener('click', closeHelp);
 
 document.addEventListener('keydown', (evt) => {
-  if (evt.key === 'Escape' && !helpPop.hidden) {
+  if (evt.key !== 'Escape') return;
+  if (!helpPop.hidden) {
     evt.preventDefault();
     closeHelp();
     helpBtn.focus();
-  }
-});
-
-document.addEventListener('keydown', (evt) => {
-  if (evt.key === 'Escape' && !resetMenu.hidden) {
+  } else if (!resetMenu.hidden) {
     // Escape cancels the question, never confirms it.
     evt.preventDefault();
     closeResetMenu();
@@ -2854,56 +3081,6 @@ document.addEventListener(
 );
 
 /* ------------------------------------------------------------------- GIF */
-
-/**
- * The same CSS the live board gets, inlined into each exported SVG. A data-URL image does
- * not read the page's stylesheet, so the frame carries its own copy. This list is the field
- * drawing only — no selection, target or preview rules, because a GIF is the play, not the
- * editor chrome around it.
- */
-const GIF_CSS = `<style>
-  .pitch{fill:#fff;stroke:#0f172a;stroke-width:0.1px}
-  .clear-line{stroke:#0f172a;stroke-width:0.09px;stroke-dasharray:0.22px 0.2px;stroke-linecap:round}
-  .arc{fill:none;stroke:#0f172a;stroke-width:0.07px}
-  .hoop{stroke:#0f172a;stroke-width:0.1px;stroke-linecap:round}
-  .hoop-post{stroke:#0f172a;stroke-width:0.1px;stroke-linecap:round}
-  .brick{fill:#0f172a;stroke:#fff;stroke-width:0.08px}
-  text{font-family:'PT Sans',system-ui,-apple-system,'Segoe UI',sans-serif;text-anchor:middle}
-  .name-overlay{text-anchor:start;dominant-baseline:hanging}
-  .entity .hit,.disc-group .disc-hit{fill:#fff;fill-opacity:0}
-  .entity .marker{stroke-width:0.12px}
-  .entity[data-team='D'] .marker{stroke-dasharray:0.28px 0.16px}
-  .entity[data-team='D'] .tag{fill:#7f1d1d}
-  .entity[data-team='O'] .tag{fill:#1e3a8a}
-  .tag{font-size:0.88px;font-weight:700;fill:#1e3a8a;paint-order:stroke;stroke:#fff;stroke-width:0.14px;stroke-linejoin:round;pointer-events:none}
-  .halo{fill:none;stroke:#0284c7;stroke-width:0.12px;stroke-dasharray:0.28px 0.2px;opacity:0;pointer-events:none}
-  .disc{fill:#fff;stroke:#0f172a;stroke-width:0.1px}
-  .disc-group.is-held .disc{fill:#fff}
-  .disc-hub{fill:#0f172a;pointer-events:none}
-</style>`;
-
-/**
- * The only eight colours the drawing uses. A fixed global palette (rather than a
- * median-cut of the rendered pixels) keeps the GIF exact and makes the edge posterization
- * predictable: black, white, blue/light-blue/dark-blue, red/light-red/dark-red.
- */
-const GIF_PALETTE = [
-  [15, 23, 42],     // black      #0f172a
-  [255, 255, 255],  // white      #ffffff
-  [29, 78, 216],    // blue       #1d4ed8 (offense stroke)
-  [219, 234, 254],  // light blue #dbeafe (offense fill)
-  [30, 58, 138],    // dark blue  #1e3a8a (offense tag)
-  [185, 28, 28],    // red        #b91c1c (defense stroke)
-  [254, 226, 226],  // light red  #fee2e2 (defense fill)
-  [127, 29, 29],    // dark red   #7f1d1d (defense tag)
-];
-
-// Lead-in / lead-out added to the GIF around the animated span, in seconds. The amounts
-// come from the pre/post pad boxes in the GIF panel; these bounds and the default apply
-// when the boxes are empty or out of range.
-const GIF_PAD_MIN = 0;
-const GIF_PAD_MAX = 5;
-const GIF_PAD_DEFAULT = 0.3; // closest tenth to the old hard-coded 0.25
 
 /**
  * The viewBox of the zoom the user has selected right now, clipped to the field itself.
@@ -2931,217 +3108,31 @@ function currentViewBox() {
   return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
 }
 
-/** One player, as the board draws it: the scene markup plus the upright tag rotation. */
-function entityFrameMarkup(e, x, y) {
-  let inner = entityMarkup(e);
-  if (ROTATE) inner = inner.replace('<text class="tag"', '<text class="tag" transform="rotate(-90)"');
-  return `<g class="entity" data-team="${e.team}" transform="translate(${r2(x)} ${r2(y)}) scale(${state.scale})">${inner}</g>`;
-}
+// The GIF encoder lives in export.js (see its header) so the editor stays focused on
+// editing. It is handed the live pieces it needs and owns the GIF panel wiring.
+const exporter = G.export.createExporter({
+  state,
+  layout,
+  poseAtDrawn,
+  caughtAt,
+  stopPlaying,
+  flash,
+  renderNameOverlay,
+  nameOverlayPos,
+  currentViewBox,
+  gifNameInput,
+  gifOverlayCheck,
+  gifExportBtn,
+  gifPrePadInput,
+  gifPostPadInput,
+  scene: G.scene,
+  NS,
+  ROTATE,
+  FIELD_MARGIN,
+});
+exporter.initPanel();
 
-/** The disc at a frame instant, held or in flight. */
-function discFrameMarkup(x, y, held) {
-  return `<g class="disc-group${held ? ' is-held' : ''}" transform="translate(${r2(x)} ${r2(y)})">${discMarkup()}</g>`;
-}
-
-/** A complete SVG frame, in the selected zoom's viewBox, with the optional name overlay. */
-function exportFrameSvg(t, vb, width, height, overlayName) {
-  const l = layout();
-  const drawn = poseAtDrawn(t);
-  // The board is transparent; the page behind it is white. Fill the frame with white so
-  // the GIF's margin matches what the user saw when they cropped.
-  let body = `<rect x="${r2(vb.x)}" y="${r2(vb.y)}" width="${r2(vb.width)}" height="${r2(vb.height)}" fill="#fff"/>`;
-  body += `<g transform="${sceneTransform(l, ROTATE)}">${fieldMarkup(l)}`;
-  for (const e of state.play.entities) {
-    const p = drawn.at.get(e.id) || e.start;
-    body += entityFrameMarkup(e, p[0], p[1]);
-  }
-  body += discFrameMarkup(drawn.disc[0], drawn.disc[1], !!drawn.holder);
-  body += `</g>`;
-  if (overlayName) {
-    // Same anchor as the live overlay: just inside the field's top-left corner, inset by
-    // the viewBox padding and sized in field units, so it never crosses a sideline and
-    // scales with the zoom.
-    const pos = nameOverlayPos(vb.y);
-    const fs = FIELD_MARGIN;
-    body += `<text class="name-overlay" x="${r2(pos.x)}" y="${r2(pos.y)}" font-size="${r2(fs)}" fill="#0f172a" stroke="#fff" stroke-width="${r2(fs * 0.06)}" stroke-linejoin="round" paint-order="stroke" font-weight="700">${esc(overlayName)}</text>`;
-  }
-  return `<svg xmlns="${NS}" width="${width}" height="${height}" viewBox="${r2(vb.x)} ${r2(vb.y)} ${r2(vb.width)} ${r2(vb.height)}">${GIF_CSS}${body}</svg>`;
-}
-
-/** Rasterize one SVG string onto the shared canvas at the frame's pixel size. */
-function drawSvgToCanvas(svg, ctx, width, height) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve();
-    };
-    img.onerror = () => reject(new Error('could not render a GIF frame'));
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  });
-}
-
-/**
- * The pad boxes hold free text while typing; read them as a clamped, tenths-of-a-second
- * number. Anything empty or unparsable falls back to the default, then the value is pinned
- * to [0, 5] and rounded to one decimal.
- */
-function padSeconds(input) {
-  const n = Number.parseFloat(input && input.value);
-  const base = Number.isFinite(n) ? n : GIF_PAD_DEFAULT;
-  return Math.min(GIF_PAD_MAX, Math.max(GIF_PAD_MIN, Math.round(base * 10) / 10));
-}
-
-/** Format a pad value the way the box should read after it loses focus: one decimal. */
-function formatPad(n) {
-  return padSeconds({ value: String(n) }).toFixed(1);
-}
-
-/** Keep only digits and a single decimal point while the user types. */
-function sanitizePadInput(input) {
-  let v = input.value.replace(/[^0-9.]/g, '');
-  const dot = v.indexOf('.');
-  if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, '');
-  if (v !== input.value) input.value = v;
-}
-
-/**
- * The time span the GIF should cover: the animated part of the play, padded by the pre and
- * post pad boxes on each side. Players' motion lives in their waypoint times and the
- * disc's in its flight keys. A receiver's keys after a catch are dead (poseAt holds them
- * at the catch), so their span is cut at that catch. When nothing is animated yet, fall
- * back to the whole play.
- */
-function gifSpan() {
-  const caught = caughtAt(state.play);
-  const pre = padSeconds(gifPrePadInput);
-  const post = padSeconds(gifPostPadInput);
-  let first = Infinity;
-  let last = -Infinity;
-  for (const e of state.play.entities) {
-    const keys = (e.waypoints || []).slice().sort((a, b) => a[0] - b[0]);
-    if (!keys.length) continue;
-    const t0 = keys[0][0];
-    let t1 = keys[keys.length - 1][0];
-    const stop = caught.get(e.id);
-    if (stop !== undefined) {
-      if (stop <= t0) continue; // frozen at the catch before any drawn motion plays
-      t1 = Math.min(t1, stop);
-    }
-    first = Math.min(first, t0);
-    last = Math.max(last, t1);
-  }
-  for (const w of (state.play.disc && state.play.disc.flight) || []) {
-    first = Math.min(first, w[0]);
-    last = Math.max(last, w[0]);
-  }
-  if (!Number.isFinite(first)) return { start: 0, end: state.play.duration };
-  return {
-    start: Math.max(0, first - pre),
-    end: Math.min(state.play.duration, last + post),
-  };
-}
-
-/**
- * Build the GIF bytes. Sampled with `poseAt` at 30 fps and rasterized to a canvas at a
- * sharp size (the longest side of the selected crop is 1440 px), then a fixed 8-colour
- * palette and full frames written by gif.js. Frames span the animated portion of the play
- * plus a short lead-in/lead-out, and delays are distributed across the centisecond GIF
- * clock so the loop length matches that span exactly.
- */
-async function buildGif(rawName, overlayName) {
-  const vb = currentViewBox();
-  const fps = 30;
-  const maxSide = 1440; // high resolution: 1440 px on the longest side of the crop
-  const scale = maxSide / Math.max(vb.width, vb.height);
-  const width = Math.max(2, Math.round(vb.width * scale));
-  const height = Math.max(2, Math.round(vb.height * scale));
-  const span = gifSpan();
-  const start = span.start;
-  const length = Math.max(0, span.end - span.start);
-  const frameCount = Math.max(1, Math.round(length * fps));
-  const totalCs = Math.max(1, Math.round(length * 100));
-  const baseDelay = Math.floor(totalCs / frameCount);
-  const extra = totalCs - baseDelay * frameCount;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-  // The drawing uses only the eight GIF_PALETTE colours, so a fixed global table
-  // reproduces it exactly; no per-frame quantization is needed.
-  const palette = GIF_PALETTE;
-  const writer = GIF.createWriter(width, height, palette);
-  const cache = new Map();
-
-  for (let i = 0; i < frameCount; i += 1) {
-    const t = Math.min(span.end, start + i / fps);
-    const svg = exportFrameSvg(t, vb, width, height, overlayName ? rawName : '');
-    await drawSvgToCanvas(svg, ctx, width, height);
-    const data = ctx.getImageData(0, 0, width, height).data;
-    writer.addFrame(GIF.mapFrame(data, width, height, palette, cache), baseDelay + (i < extra ? 1 : 0));
-  }
-  return writer.finish();
-}
-
-function downloadBlob(blob, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-async function exportGif() {
-  // Freeze the drawing at the current instant before we rasterize: otherwise the playhead
-  // would keep advancing under the export and the frames would not line up with what was
-  // on screen when the button was pressed.
-  if (state.playing) stopPlaying();
-  const rawName = gifNameInput.value;
-  const overlay = gifOverlayCheck.checked;
-  const originalText = gifExportBtn.textContent;
-  gifExportBtn.disabled = true;
-  gifExportBtn.textContent = 'Saving…';
-  try {
-    const bytes = await buildGif(rawName, overlay);
-    const name = GIF.fileName(rawName);
-    const span = gifSpan();
-    downloadBlob(new Blob([bytes], { type: 'image/gif' }), name);
-    flash(`Saved ${name} · ${(span.end - span.start).toFixed(1)} s at 30 fps`);
-  } catch (err) {
-    flash(`GIF export failed: ${(err && err.message) || err}`);
-  } finally {
-    gifExportBtn.disabled = false;
-    gifExportBtn.textContent = originalText;
-  }
-}
-
-gifNameInput.addEventListener('input', renderNameOverlay);
-gifNameInput.addEventListener('focus', () => gifNameInput.select());
 durationInput.addEventListener('focus', () => durationInput.select());
-gifOverlayCheck.addEventListener('change', renderNameOverlay);
-gifExportBtn.addEventListener('click', exportGif);
-gifPrePadInput.addEventListener('input', () => sanitizePadInput(gifPrePadInput));
-gifPrePadInput.addEventListener('change', () => {
-  gifPrePadInput.value = formatPad(gifPrePadInput.value);
-});
-gifPrePadInput.addEventListener('focus', () => gifPrePadInput.select());
-gifPostPadInput.addEventListener('input', () => sanitizePadInput(gifPostPadInput));
-gifPostPadInput.addEventListener('change', () => {
-  gifPostPadInput.value = formatPad(gifPostPadInput.value);
-});
-gifPostPadInput.addEventListener('focus', () => gifPostPadInput.select());
-
-// Reassert the startup defaults even if the browser restored form state from a previous
-// visit (these are plain form controls, not part of `state`).
-gifNameInput.value = '';
-gifOverlayCheck.checked = false;
-gifPrePadInput.value = formatPad(GIF_PAD_DEFAULT);
-gifPostPadInput.value = formatPad(GIF_PAD_DEFAULT);
-
 renderAll();
 
 // The app is live, so retire the boot notice (see index.html).

@@ -167,12 +167,34 @@
   }
 
   /**
-   * Convert one RGBA frame to palette indices. A 15-bit lookup cache means the nearest-colour
-   * search runs once per colour cell, not once per pixel.
+   * Convert one RGBA frame to palette indices. A 15-bit lookup table means the nearest-colour
+   * search runs once per colour cell, not once per pixel. Pass an `Int16Array(32768)` filled
+   * with -1 for the fast path, or omit the cache entirely; a plain `Map` is still accepted
+   * for callers that want to inspect the cache.
    */
+  function nearestIndex(pal, key) {
+    const cr = ((key >> 10) & 31) * 8 + 4;
+    const cg = ((key >> 5) & 31) * 8 + 4;
+    const cb = (key & 31) * 8 + 4;
+    let best = 0;
+    let bestD = Infinity;
+    for (let j = 0; j < pal.length; j += 1) {
+      const dr = pal[j][0] - cr;
+      const dg = pal[j][1] - cg;
+      const db = pal[j][2] - cb;
+      const d = dr * dr + dg * dg + db * db;
+      if (d < bestD) {
+        bestD = d;
+        best = j;
+      }
+    }
+    return best;
+  }
+
   function mapFrame(data, width, height, palette, cache) {
     const out = new Uint8Array(width * height);
-    const lookup = cache || new Map();
+    const lookup = cache || new Int16Array(32768).fill(-1);
+    const lut = ArrayBuffer.isView(lookup) ? lookup : null;
     const pal = palette;
     for (let i = 0, p = 0; i < out.length; i += 1, p += 4) {
       let r = data[p];
@@ -186,25 +208,19 @@
         b = Math.round(b * u + 255 * (1 - u));
       }
       const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-      let idx = lookup.get(key);
-      if (idx === undefined) {
-        const cr = ((key >> 10) & 31) * 8 + 4;
-        const cg = ((key >> 5) & 31) * 8 + 4;
-        const cb = (key & 31) * 8 + 4;
-        let best = 0;
-        let bestD = Infinity;
-        for (let j = 0; j < pal.length; j += 1) {
-          const dr = pal[j][0] - cr;
-          const dg = pal[j][1] - cg;
-          const db = pal[j][2] - cb;
-          const d = dr * dr + dg * dg + db * db;
-          if (d < bestD) {
-            bestD = d;
-            best = j;
-          }
+      let idx;
+      if (lut) {
+        idx = lut[key];
+        if (idx < 0) {
+          idx = nearestIndex(pal, key);
+          lut[key] = idx;
         }
-        idx = best;
-        lookup.set(key, idx);
+      } else {
+        idx = lookup.get(key);
+        if (idx === undefined) {
+          idx = nearestIndex(pal, key);
+          lookup.set(key, idx);
+        }
       }
       out[i] = idx;
     }
@@ -217,7 +233,10 @@
     const eoi = clear + 1;
     let codeSize = minCodeSize + 1;
     let nextCode = clear + 2;
-    const dict = new Map();
+    // Codes are < 4096 and pixels are < 256, so the (cur << 8) | k key space fits in
+    // 1 << 20 entries. A typed array turns every dictionary probe into an indexed load
+    // (0 means "absent" because real codes start above 0); it is zero-filled on creation.
+    const dict = new Int32Array(1 << 20);
     let acc = 0;
     let bits = 0;
 
@@ -242,21 +261,21 @@
     for (let i = 1; i < pixels.length; i += 1) {
       const k = pixels[i];
       const key = (cur << 8) | k;
-      const found = dict.get(key);
-      if (found !== undefined) {
+      const found = dict[key];
+      if (found) {
         cur = found;
         continue;
       }
       emit(cur);
       if (nextCode < 4096) {
-        dict.set(key, nextCode);
+        dict[key] = nextCode;
         nextCode += 1;
         // The encoder's table is one entry ahead of the decoder's (the decoder only adds
         // after its second code), so the width grows one code later than the table fill.
         if (nextCode > 1 << codeSize && codeSize < 12) codeSize += 1;
       } else {
         emit(clear);
-        dict.clear();
+        dict.fill(0);
         nextCode = clear + 2;
         codeSize = minCodeSize + 1;
       }
